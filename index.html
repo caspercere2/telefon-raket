@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8">
+<title>Telefon raket denemesi</title>
+<meta name="claude:search" content="A trial that turns a phone into a table tennis paddle. Open it on a computer to see a 3D paddle in a dark cellar, open the same page on a phone, and the paddle turns with the phone; a flick hits the ball at the wall. Shows the measured delay. Phone motion controller, Wii style.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#160d12;color:#f6e9dc;color-scheme:dark;font:17px/1.45 "Baloo 2",system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+[hidden]{display:none!important}
+h1{font-size:34px;line-height:1.05;margin:0 0 10px}
+p{margin:0 0 12px}
+button{font:inherit;font-weight:700;color:#160d12;background:#ffb44a;border:0;border-radius:14px;min-height:48px;padding:8px 20px;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#pc canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#pair{position:fixed;left:24px;top:24px;width:min(340px,calc(100% - 32px));max-height:calc(100% - 48px);overflow:auto;background:#2a1720;border-radius:20px;padding:20px}
+#pair svg{display:block;width:180px;height:180px;background:#fff;border-radius:10px;margin:0 0 12px}
+#pair ol{margin:0;padding-left:22px}#pair li{margin-bottom:6px}
+#link{user-select:text;-webkit-user-select:text;overflow-wrap:anywhere;font-size:14px;color:#ffcf8a}
+#bar{position:fixed;left:16px;right:16px;bottom:16px;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:center}
+#bar output{background:#2a1720;border-radius:14px;padding:11px 16px;font-variant-numeric:tabular-nums}
+#bar label{background:#2a1720;border-radius:14px;padding:11px 16px;cursor:pointer;display:flex;gap:9px;align-items:center}
+input[type=checkbox]{width:20px;height:20px;accent-color:#ffb44a;margin:0}
+#tel{height:100%;display:flex;flex-direction:column;justify-content:center;padding:24px;text-align:center;transition:background .12s;touch-action:none}
+#tel.hit{background:#a3253a}
+#tel button{font-size:21px;min-height:64px;width:100%;max-width:420px;margin:8px auto}
+#big{min-height:38vh!important;background:#a3253a;color:#fff;border-radius:28px}
+#tel .small{font-size:15px;color:#d9c2b4}
+</style></head><body>
+<main id="pc" hidden>
+  <section id="pair">
+    <h1>Telefonun raket olsun</h1>
+    <div id="qr"><!--QR--></div>
+    <ol><li>iPhone'un kamerasıyla QR'ı okut.</li><li>"Raket ol"a bas, harekete izin ver.</li><li>Telefonu raket gibi dik tut, ekranı sana baksın.</li></ol>
+    <p id="link"></p>
+    <p id="pcmsg">Telefon bekleniyor.</p>
+  </section>
+  <div id="bar" hidden>
+    <output id="delay">Gecikme ölçülüyor</output><output id="rate"></output><output id="power">Savur ve vur</output>
+    <label><input type="checkbox" id="lead" checked>Gecikmeyi tahminle kapat</label>
+    <button id="fix" type="button">Raketi düzelt</button>
+  </div>
+</main>
+<main id="tel" hidden>
+  <div id="ask"><h1>Telefonun raket olsun</h1><p>Aynı sayfa bilgisayarında da açık olsun.</p><button id="go" type="button">Raket ol</button></div>
+  <div id="on" hidden><h1 id="tstate">Bağlanıyor</h1><button id="big" type="button">Raketi düzelt</button>
+    <p>Telefonu dik tut, ekranı sana, arkası bilgisayara baksın. Sonra buraya dokun.</p><p class="small">Savururken sıkı tut. Ekran kararırsa bir kez dokun.</p></div>
+  <div id="no" hidden><h1>Burada hareket sensörü yok</h1><p id="why"></p><button id="copy" type="button">Linki kopyala</button><p class="small" id="link2"></p></div>
+</main>
+<script>
+{
+const DIRECT = 'direct' === 'direct', URL_ = DIRECT ? location.href : '', $ = (id) => document.getElementById(id), now = () => performance.now();
+const use = (n) => DIRECT ? (n === 'room' ? direct() : Promise.resolve(null)) : window.claude?.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
+const load = (u) => new Promise((ok, no) => { const s = document.createElement('script'); s.src = u; s.onload = ok; s.onerror = no; document.head.append(s); });
+// Direct build only: phone and computer talk to each other over the Wi-Fi (WebRTC). A public PeerJS server only introduces them.
+// Offers the same calls as claude.ai's room, so the rest of the page is the same.
+const CODE = location.hash.startsWith('#t-') ? location.hash.slice(3) : [...crypto.getRandomValues(new Uint8Array(12))].map((b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+async function direct() {
+  await load('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js');
+  const isPhone = location.hash.startsWith('#t-'), opts = window.PEER_OPTS || {}, hears = new Map(), changed = []; let conn = null, theirs = null, mine = {}, stamp = 0;
+  const tell = () => changed.forEach((f) => f({}));
+  const take = (c) => { if (!c) return; c.on('open', () => { conn = c; c.send({ p: mine }); }); c.on('data', (d) => { if (c !== conn) return; if (d?.p) { theirs = d.p; stamp = Date.now(); tell(); } else hears.get(d?.k)?.forEach((f) => f({ data: d.d, peer: c.peer, isMe: true })); });
+    c.on('close', () => { if (c === conn) { conn = theirs = null; tell(); if (isPhone) setTimeout(call, 800); } }); };
+  const peer = isPhone ? new Peer(opts) : new Peer('raket-' + CODE, opts), call = () => { if (!conn) take(peer.connect('raket-' + CODE, { reliable: false, serialization: 'json' })); };
+  peer.on('error', () => { if (isPhone) setTimeout(call, 1500); }); peer.on('disconnected', () => setTimeout(() => !peer.destroyed && peer.reconnect(), 1000)); if (!isPhone) peer.on('connection', take);
+  await new Promise((ok) => peer.once('open', ok)); if (isPhone) call();
+  return { emit: async (k, d) => { if (conn?.open) conn.send({ k, d }); }, on: (k, f) => { hears.set(k, [...(hears.get(k) || []), f]); }, presence: async (p) => { mine = { ...mine, ...p }; if (conn?.open) conn.send({ p: mine }); },
+    peers: () => theirs ? [{ peer: conn.peer, isMe: true, presence: theirs, updatedAt: stamp }] : [], onPeers: (f) => { changed.push(f); f({}); } };
+}
+// Quaternions are [x,y,z,w].
+const mul = (a, b) => [a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1], a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0], a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+const axis = (x, y, z, r) => { const s = Math.sin(r / 2); return [x*s, y*s, z*s, Math.cos(r / 2)]; };
+const inv = (q) => [-q[0], -q[1], -q[2], q[3]];
+const turn = (q, v) => mul(mul(q, [...v, 0]), inv(q)).slice(0, 3);
+const byVec = (w, t) => { const m = Math.hypot(...w); return m < 1e-6 ? [0, 0, 0, 1] : axis(w[0]/m, w[1]/m, w[2]/m, m * t); };
+const D = Math.PI / 180, UP = axis(1, 0, 0, -Math.PI / 2);
+// Phone angles (W3C: Z up) to a turn in the game's space (Y up). Device: Y = top edge, Z = out of the screen.
+const pose = (a, b, g) => mul(UP, mul(mul(axis(0, 0, 1, a*D), axis(1, 0, 0, b*D)), axis(0, 1, 0, g*D)));
+const r4 = (v) => v.map((n) => Math.round(n * 1e4) / 1e4);
+
+// ---------- phone ----------
+async function phone(sim) {
+  $('tel').hidden = false;
+  const fail = (t) => { $('ask').hidden = $('on').hidden = true; $('no').hidden = false; $('why').textContent = t; };
+  const SAFARI = 'Bu sayfa büyük ihtimalle Claude uygulamasının içinde açıldı. Linki kopyala, Safari\'yi aç, adres çubuğuna yapıştır ve claude.ai\'a giriş yap.';
+  $('copy').onclick = () => navigator.clipboard.writeText(URL_).then(() => $('copy').textContent = 'Kopyalandı', () => $('copy').textContent = 'Aşağıdaki linki elle yaz');
+  let perm = null, room = null, sent = 0, w = [0, 0, 0], lastEvent = 0, hits = 0, best = null, cal = 0, ping = null, pcSeen = false, hist = [], acc = 0;
+  const permReady = use('permissions').then((p) => perm = p);
+  const roomReady = use('room').then((r) => { room = r; if (!r) return; r.presence({ role: 'telefon' }).catch(() => {});
+    r.on('ping', (m) => { if (m.isMe) ping = [m.data, now()]; }); r.onPeers(() => { const seen = r.peers().some((p) => p.isMe && p.presence.role === 'pc'); if (seen !== pcSeen) { pcSeen = seen; say(); } }, () => { room = null; say(); }); });
+  const say = () => $('tstate').textContent = !room ? 'Kanal açılamadı, Safari\'de claude.ai\'a giriş yap' : pcSeen ? 'Raket sensin' : 'Bilgisayar bekleniyor';
+  const feed = (q) => { const t = now(); lastEvent = t;
+    hist.push([t, q]); while (hist.length > 2 && t - hist[0][0] > 34) hist.shift();
+    const [t0, q0] = hist[0], dt = (t - t0) / 1000;
+    if (dt > 0.01) { let d = mul(q, inv(q0)); if (d[3] < 0) d = d.map((n) => -n); const s = Math.hypot(d[0], d[1], d[2]), ang = 2 * Math.atan2(s, d[3]); w = s < 1e-6 ? [0, 0, 0] : d.slice(0, 3).map((n) => n / s * ang / dt); }
+    const n = hits; flick(q, t);
+    // claude.ai's room drops messages past about 40 a second; the direct link takes every reading. A hit goes out at once.
+    if (n !== hits || DIRECT || t - sent > 27) { sent = t; room?.emit('pose', { q: r4(q), w: r4(w), t, ping, hits, best, cal })?.catch(() => {}); } };
+  // A flick is a burst of turning or pushing. It counts at its peak, with the angle the phone had there.
+  let live = null, rest = 0;
+  const flick = (q, t) => { const s = Math.max(Math.hypot(...w) / 11, acc / 22);
+    if (!live) { if (s > 0.62 && t > rest) live = { s, q, t }; return; }
+    if (s > live.s) { live.s = s; live.q = q; }
+    if (s < live.s * 0.96 || t - live.t > 160) { hits++; best = { s: Math.round(Math.min(live.s, 2.2) * 100) / 100, q: r4(live.q) }; live = null; rest = t + 380;
+      $('tel').classList.add('hit'); setTimeout(() => $('tel').classList.remove('hit'), 130); } };
+  $('big').onclick = () => { cal++; awake(); };
+  let lock = null; const awake = async () => { try { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } catch {} };
+  const started = () => { $('ask').hidden = true; $('on').hidden = false; say(); awake(); roomReady.then(say); };
+  if (sim) { started(); await roomReady; const go = () => { const t = now() / 1000, k = t % 3, f = k < 0.24 ? Math.sin(k / 0.24 * Math.PI) : 0; feed(pose(20 * Math.sin(t * 1.3), 90 - 70 * f, 25 * Math.sin(t * 0.9))); }; setInterval(go, 16); return; }
+  const listen = () => {
+    addEventListener('deviceorientation', (e) => { if (e.beta != null) feed(pose(e.alpha || 0, e.beta, e.gamma)); });
+    addEventListener('devicemotion', (e) => { const a = e.acceleration; if (a && a.x != null) acc = Math.hypot(a.x, a.y, a.z); });
+    started(); setTimeout(() => { if (!lastEvent) fail(SAFARI); }, 2500); };
+  $('go').onclick = async () => {
+    try {
+      // The page's own permission comes first and may reload the page; the tap after that reaches the iPhone's question.
+      if (perm) { const s = await perm.state?.('motion').catch(() => null);
+        if (s === 'unavailable') return fail(SAFARI);
+        if (s && s !== 'granted') { await perm.request(['motion']); if (await perm.state('motion') !== 'granted') { $('go').textContent = 'İzin gerekli, tekrar bas'; return; } } }
+      const asks = [window.DeviceOrientationEvent, window.DeviceMotionEvent].filter((E) => E?.requestPermission).map((E) => E.requestPermission());
+      const got = await Promise.all(asks);
+      if (got.some((g) => g !== 'granted')) return fail('Hareket izni verilmedi. Safari\'de sayfayı yenile, "Raket ol"a bas ve "İzin Ver"i seç.');
+      listen();
+    } catch (e) {
+      if (e?.name === 'NotAllowedError' && !$('go').dataset.again) { $('go').dataset.again = 1; $('go').textContent = 'Bir kez daha bas'; return; }
+      fail(SAFARI + ' (' + (e?.name || e?.code || 'hata') + ')'); } };
+  await permReady;
+}
+
+// ---------- computer ----------
+async function pc() {
+  $('pc').hidden = false;
+  const roomP = use('room');
+  if (DIRECT) load('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js').then(() => { const u = location.href.split('#')[0] + '#t-' + CODE, q = qrcode(0, 'M'); q.addData(u); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 12, scalable: true }); $('link').textContent = u; });
+  await load('https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js').catch(() => $('pcmsg').textContent = '3D görüntü yüklenemedi, sayfayı yenile.');
+  const T = window.THREE; if (!T) return;
+  const R = new T.WebGLRenderer({ antialias: true }); R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true; $('pc').prepend(R.domElement);
+  const S = new T.Scene(); S.background = new T.Color('#160d12'); S.fog = new T.Fog('#160d12', 7, 17);
+  const cam = new T.PerspectiveCamera(50, 1, 0.1, 40); cam.position.set(0, 1.9, 4); cam.lookAt(0, 1.55, -2);
+  const size = () => { const w = innerWidth, h = innerHeight; R.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }; addEventListener('resize', size); size();
+  const M = (c, o = {}) => new T.MeshStandardMaterial({ color: c, roughness: 0.75, ...o });
+  const box = (w, h, d, c, x, y, z) => { const m = new T.Mesh(new T.BoxGeometry(w, h, d), M(c)); m.position.set(x, y, z); m.receiveShadow = true; S.add(m); return m; };
+  const WX = 4, WZ = -8, TOP = 5;
+  box(8, 0.2, 14, '#4a2c2b', 0, -0.1, -2); box(0.2, 5.4, 14, '#3a2230', -4.1, 2.6, -2); box(0.2, 5.4, 14, '#3a2230', 4.1, 2.6, -2); box(8.4, 5.4, 0.2, '#5a3140', 0, 2.6, WZ - 0.1);
+  for (const [r, c] of [[1.5, '#f6e9dc'], [1.0, '#a3253a'], [0.5, '#f6e9dc']]) { const m = new T.Mesh(new T.CircleGeometry(r, 48), M(c)); m.position.set(0, 3.1, WZ + 0.08 - r * 0.04); m.receiveShadow = true; S.add(m); }
+  S.add(new T.HemisphereLight('#ffdcc0', '#30141f', 0.55)); const lamp = new T.SpotLight('#ffd9a0', 1.5, 30, 0.95, 0.6); lamp.position.set(1.5, 4.9, 3.5); lamp.target.position.set(0, 1, -4); lamp.castShadow = true; lamp.shadow.mapSize.set(1024, 1024); S.add(lamp, lamp.target); const back = new T.PointLight('#ffb27a', 0.9, 9); back.position.set(0, 3.6, -4.5); S.add(back);
+  // The paddle turns around the wrist, at the bottom of the handle. The red side is the phone's screen side.
+  const paddle = new T.Group(), home = new T.Vector3(0, 0.85, 1.1); paddle.position.copy(home); S.add(paddle);
+  const disc = (r, h, c, z) => { const m = new T.Mesh(new T.CylinderGeometry(r, r, h, 48), M(c)); m.rotation.x = Math.PI / 2; m.position.set(0, 0.86, z); m.castShadow = true; paddle.add(m); };
+  disc(0.36, 0.05, '#c98d4e', 0); disc(0.347, 0.02, '#d5334b', 0.035); disc(0.347, 0.02, '#1d1a20', -0.035);
+  const grip = new T.Mesh(new T.BoxGeometry(0.15, 0.6, 0.1), M('#b0733a')); grip.position.y = 0.3; grip.castShadow = true; paddle.add(grip);
+  const ball = new T.Mesh(new T.SphereGeometry(0.11, 24, 16), M('#fff1dc', { roughness: 0.4 })); ball.castShadow = true; S.add(ball);
+  const spot = new T.Vector3(0, 2.28, 0.75), vel = new T.Vector3(); let fly = false, wait = 0, push = 0, pushV = 0; ball.position.copy(spot);
+  const splats = [], colors = ['#ff7a59', '#ffb44a', '#8ad46a', '#f05fa0'];
+  const splat = (p, rx, ry) => { const g = new T.Group(), c = M(colors[splats.length % 4], { roughness: 0.25 }); for (let i = 0; i < 9; i++) { const r = i ? 0.05 + Math.random() * 0.08 : 0.2, m = new T.Mesh(new T.SphereGeometry(r, 14, 10), c), a = Math.random() * 7, d = i ? 0.2 + Math.random() * 0.22 : 0; m.position.set(Math.cos(a) * d, Math.sin(a) * d, 0); m.scale.z = 0.15; g.add(m); } g.position.copy(p); g.rotation.set(rx, ry, 0); S.add(g); splats.push(g); if (splats.length > 40) S.remove(splats[splats.length - 41]); };
+  let ac = null; addEventListener('pointerdown', () => { ac ||= new AudioContext(); });
+  const thud = (f, v) => { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f / 3, t + 0.12); g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.15); o.connect(g).connect(ac.destination); o.start(); o.stop(t + 0.16); };
+
+  // ---- the link to the phone ----
+  let room = null, peer = null, s = null, arrived = 0, yaw = 0, calSeen = null, hitSeen = 0, pings = new Map(), n = 0, trips = [], offset = 0, way = 0, times = [];
+  const straighten = () => { if (!s) return; const f = turn(s.q, [0, 1, -1]); yaw = Math.atan2(-f[0], -f[2]); };
+  const good = (v, k) => Array.isArray(v) && v.length === k && v.every(Number.isFinite);
+  const left = () => { if (peer && !room.peers().some((x) => x.isMe && x.peer === peer)) { peer = s = null; $('pair').hidden = false; $('bar').hidden = true; $('pcmsg').textContent = 'Telefon ayrıldı. Telefonda sayfayı yeniden aç.'; } };
+  const hear = (p) => { const d = p.data; if (!p.isMe || !good(d?.q, 4) || !good(d.w, 3) || !Number.isFinite(d.t)) return;
+    const t = now(), fresh = peer !== p.peer; s = d; arrived = t;
+    if (fresh) { peer = p.peer; calSeen = d.cal; hitSeen = d.hits; trips = []; times = []; $('pair').hidden = true; $('bar').hidden = false; straighten(); }
+    if (d.cal !== calSeen) { calSeen = d.cal; straighten(); }
+    times.push(t); while (times.length && t - times[0] > 2000) times.shift();
+    if (Array.isArray(d.ping) && pings.has(d.ping[0])) { const t0 = pings.get(d.ping[0]); pings.delete(d.ping[0]); const trip = t - t0 - (d.t - d.ping[1]); if (trip > 0 && trip < 3000) { trips.push([trip, d.ping[1] - t0 - trip / 2]); if (trips.length > 12) trips.shift(); const m = trips.reduce((a, b) => b[0] < a[0] ? b : a); offset = m[1]; way = [...trips].sort((a, b) => a[0] - b[0])[trips.length >> 1][0] / 2; } }
+    if (d.hits !== hitSeen) { hitSeen = d.hits; if (d.best && good(d.best.q, 4)) hit(d.best); } };
+  const hit = (b) => { const q = mul(axis(0, 1, 0, -yaw), b.q); let v = turn(q, [0, 0, -1]); if (v[2] > 0) v = v.map((k) => -k); const p = Math.min(Math.max(+b.s || 0, 0.5), 2.2);
+    pushV = 5 + 4 * p; $('power').textContent = 'Vuruş gücü ' + Math.round(p / 2.2 * 100); window.trial.hits.push(v);
+    if (fly || wait > 0) return; vel.set(...v).multiplyScalar(5 + 8 * p); vel.y += 1.9; fly = true; thud(420, 0.5); };
+  $('fix').onclick = straighten; addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'BUTTON' && e.target.tagName !== 'INPUT') straighten(); });
+  setInterval(() => { if (!s) return; $('delay').textContent = trips.length ? 'Gecikme yaklaşık ' + Math.round(way) + ' ms' : 'Gecikme ölçülüyor'; $('rate').textContent = 'Saniyede ' + Math.round(times.length / 2) + ' güncelleme'; if (now() - arrived > 2500) $('delay').textContent = 'Telefondan veri gelmiyor'; }, 500);
+
+  // ---- drawing ----
+  const shown = new T.Quaternion(), want = new T.Quaternion(); let before = now();
+  const frame = () => { requestAnimationFrame(frame); const t = now(), dt = Math.min((t - before) / 1000, 0.05); before = t;
+    if (s) { let q = s.q; if ($('lead').checked && trips.length) { const age = Math.min(Math.max(t + offset - s.t, 0), 170) / 1000, m = Math.hypot(...s.w); q = mul(byVec(s.w, Math.min(age, m ? 0.8 / m : age)), q); }
+      want.set(...mul(axis(0, 1, 0, -yaw), q)).normalize(); shown.slerp(want, 1 - Math.exp(-dt / 0.012)); }
+    else shown.slerp(want.set(...pose(0, 82 + 5 * Math.sin(t / 900), 14 * Math.sin(t / 1300))), 1 - Math.exp(-dt / 0.2));
+    paddle.quaternion.copy(shown); pushV += (-260 * push - 22 * pushV) * dt; push += pushV * dt; paddle.position.set(0, home.y, home.z - push);
+    if (fly) { vel.y -= 5 * dt; ball.position.addScaledVector(vel, dt); const p = ball.position; let rot = null;
+      if (p.z < WZ + 0.08) { p.z = WZ + 0.08; rot = [0, 0]; } else if (Math.abs(p.x) > WX - 0.08) { p.x = Math.sign(p.x) * (WX - 0.08); rot = [0, Math.PI / 2]; } else if (p.y < 0.08) { p.y = 0.08; rot = [Math.PI / 2, 0]; } else if (p.y > TOP) rot = [Math.PI / 2, 0];
+      if (rot) { splat(p, ...rot); thud(140, 0.6); fly = false; wait = 0.55; ball.visible = false; } }
+    else if (wait > 0) { wait -= dt; if (wait <= 0) { ball.visible = true; ball.position.copy(spot); } }
+    else ball.position.y = spot.y + 0.03 * Math.sin(t / 300);
+    R.render(S, cam); };
+  window.trial = { hits: [], get way() { return way; }, get rate() { return times.length / 2; }, get turn() { return shown.toArray(); }, get splats() { return splats.length; }, straighten };
+  frame();
+  room = await roomP; if (!room) { $('pcmsg').textContent = 'Telefon kanalı açılamadı. claude.ai\'a giriş yapıp sayfayı yenile.'; return; }
+  room.on('pose', hear); room.onPeers(left, () => { $('pair').hidden = false; $('pcmsg').textContent = 'Bağlantı koptu, sayfayı yenile.'; });
+  setInterval(() => { n++; pings.set(n, now()); if (pings.size > 20) pings.delete(pings.keys().next().value); room.emit('ping', n)?.catch(() => {}); }, 400); room.presence({ role: 'pc' }).catch(() => {});
+}
+// Measuring only: '#yanki' answers every message at once, '#olcum' times the round trip of both ways of sending.
+async function echo() { const r = await use('room'); document.body.append('yanki hazir'); r.on('ping', (m) => r.emit('pong', m.data)); let seen; r.onPeers(() => {}); setInterval(() => {}, 1e3); r.on('look', (m) => { r.presence({ role: 'yanki', back: m.data }); }); }
+async function measure() { const r = await use('room'), out = document.createElement('pre'), rows = { event: [], state: [] }; document.body.append(out); let k = 0; const at = new Map(), done = (n, kind) => { if (at.has(n)) { rows[kind].push(now() - at.get(n)); at.delete(n); } };
+  r.on('pong', (m) => done(m.data, 'event')); r.onPeers(() => { for (const p of r.peers()) if (p.presence.role === 'yanki') done(p.presence.back, 'state'); });
+  setInterval(() => { k++; at.set(k, now()); r.emit(k % 2 ? 'ping' : 'look', k); const show = (v) => { v = [...v].sort((a, b) => a - b); return v.length + ' adet, en az ' + Math.round(v[0]) + ', orta ' + Math.round(v[v.length >> 1]) + ', %90 ' + Math.round(v[Math.floor(v.length * 0.9)]) + ' ms'; }; out.textContent = 'gidis-donus\nemit/emit: ' + show(rows.event) + '\nemit/presence: ' + show(rows.state); }, 120); }
+const h = location.hash; if (h === '#yanki') echo(); else if (h === '#olcum') measure(); else if (h === '#sim') phone(true); else if (h.startsWith('#t-') || h === '#telefon' || (h !== '#pc' && matchMedia('(pointer:coarse)').matches && !matchMedia('(any-pointer:fine)').matches)) phone(false); else pc();
+}
+</script></body></html>
