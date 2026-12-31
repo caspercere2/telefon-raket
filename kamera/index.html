@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><title>Telefon kamerasıyla raket denemesi</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+*{box-sizing:border-box;min-width:0}html,body{height:100%}
+body{margin:0;background:#dff1fb;color:#12344a;font:17px/1.45 system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+[hidden]{display:none!important}h1{font-size:30px;line-height:1.1;margin:0 0 10px}p{margin:0 0 12px}
+button{font:inherit;font-weight:700;color:#fff;background:#0b6fa8;border:0;border-radius:14px;min-height:46px;padding:8px 18px;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #12344a;outline-offset:2px}
+#pc canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.dot{position:fixed;border-radius:50%;background:#f0f;z-index:3;pointer-events:none}
+.card{background:#fff;border-radius:18px;padding:18px}
+#pair{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(620px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;display:flex;gap:20px;flex-wrap:wrap;z-index:4}
+#qr{width:190px;height:190px;background:#eef6fb;border-radius:10px;overflow:hidden}#qr svg{width:100%;height:100%;display:block}
+#pair>div:last-child{flex:1;min-width:250px}#pair ol{margin:0 0 10px;padding-left:22px}#pair li{margin-bottom:5px}
+#link{user-select:text;-webkit-user-select:text;overflow-wrap:anywhere;font-size:13px;color:#3d6076;margin:0}
+#top{position:fixed;top:14px;left:50%;transform:translateX(-50%);text-align:center;font-variant-numeric:tabular-nums;z-index:2;padding:10px 18px}
+#top b{font-size:22px}#warn{color:#a3260e;font-weight:700}
+#bar{position:fixed;left:50%;transform:translateX(-50%);bottom:14px;width:min(900px,68%);display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:center;padding:10px 14px;z-index:2;font-size:15px}
+#bar label{display:flex;gap:7px;align-items:center;cursor:pointer}input[type=checkbox]{width:19px;height:19px;margin:0;accent-color:#0b6fa8}input[type=number]{width:62px;font:inherit;padding:4px 6px}select{font:inherit;padding:4px}
+#tel{height:100%;display:flex;flex-direction:column;justify-content:center;padding:24px;text-align:center;touch-action:none}
+#tel button{font-size:20px;min-height:62px;width:100%;max-width:420px;margin:8px auto}#big{min-height:30vh!important;border-radius:26px}
+#look{position:relative;width:132px;margin:0 auto 12px}#look video{width:100%;display:block;border-radius:12px;background:#12344a}
+#tel.ok #tstate{color:#0a6b3a}#tel.lost #tstate{color:#a3260e}.small{font-size:15px;color:#3d6076}
+</style></head><body>
+<main id="pc" hidden>
+  <i class="dot"></i><i class="dot"></i><i class="dot"></i><i class="dot"></i>
+  <section id="pair" class="card"><div><div id="qr"></div></div><div>
+    <h1>Raketi elinle taşı</h1>
+    <ol><li>Ekranının boyutunu yaz: <input id="inch" type="number" min="10" max="60" step="0.1" aria-label="Ekran boyutu, inç"> inç</li><li>iPhone'da dikey yön kilidini aç, kamerayla QR'ı okut.</li><li>"Başla"ya bas, hareket ve kamera izinlerini ver.</li><li>Telefonu dik tut: ekranı sana, arka kamerası bu ekrana baksın. 1 - 2 metre uzakta dur.</li></ol>
+    <p id="pcmsg">Telefon bekleniyor.</p><p id="link"></p></div></section>
+  <div id="top" class="card" hidden><div><b id="score">Topu karşıla</b></div><div id="stats"></div><div id="warn"></div></div>
+  <div id="bar" class="card" hidden>
+    <button id="fix" type="button">Ortala (boşluk)</button>
+    <label><input type="checkbox" id="lead" checked>Sensörle tahmin</label>
+    <label><input type="checkbox" id="flat">Yalnız sağa sola</label>
+    <label>Hareket <select id="gain"><option value="1">1 kat</option><option value="1.5">1,5 kat</option><option value="2">2 kat</option><option value="3">3 kat</option></select></label>
+    <button id="copy" type="button">Ölçümü kopyala</button>
+  </div>
+</main>
+<main id="tel" hidden>
+  <div id="ask"><h1>Raketi elinle taşı</h1><p>Arka kamera bilgisayar ekranındaki dört pembe noktayı izler. Görüntü telefondan çıkmaz.</p><button id="go" type="button">Başla</button><p class="small" id="why"></p></div>
+  <div id="on" hidden><div id="look"><video id="cam" playsinline muted autoplay></video></div><h1 id="tstate">Kamera açılıyor</h1><button id="big" type="button">Ortala</button>
+    <button id="swap" type="button">Merceği değiştir</button><p class="small" id="tinfo"></p></div>
+</main>
+<script>
+// Where is the phone? Four magenta dots on the PC screen, seen by the back camera, plus the motion sensors.
+// World: metres, origin at the middle of the dots, X right, Y up, Z from the screen to the player. Quaternions [x,y,z,w].
+// Device: X right, Y top edge, Z out of the phone's screen, so the back camera looks along -Z.
+const TRACK = (() => {
+const mul = (a, b) => [a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1], a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0], a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+const axis = (x, y, z, r) => { const s = Math.sin(r / 2); return [x*s, y*s, z*s, Math.cos(r / 2)]; };
+const inv = (q) => [-q[0], -q[1], -q[2], q[3]];
+const rot = (q, v) => mul(mul(q, [v[0], v[1], v[2], 0]), inv(q)).slice(0, 3);
+const D = Math.PI / 180, UP = axis(1, 0, 0, -Math.PI / 2);
+const pose = (a, b, g) => mul(UP, mul(mul(axis(0, 0, 1, a*D), axis(1, 0, 0, b*D)), axis(0, 1, 0, g*D)));
+const lerp = (a, b, k) => { const s = a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3] < 0 ? -1 : 1, q = a.map((n, i) => n + (s * b[i] - n) * k), m = Math.hypot(...q); return q.map((n) => n / m); };
+const add = (a, b, k = 1) => [a[0]+b[0]*k, a[1]+b[1]*k, a[2]+b[2]*k];
+
+// Magenta spots in RGBA pixels: strong red and blue, weak green. White lamps and grey things score zero at any brightness.
+function spots(px, w, h, most = 10) {
+  const n = w * h, s = new Uint8Array(n); let top = 0;
+  for (let i = 0, j = 0; i < n; i++, j += 4) { const v = Math.min(px[j], px[j + 2]) - px[j + 1]; if (v > 0) { s[i] = v; if (v > top) top = v; } }
+  const cut = Math.max(26, top * 0.4), low = cut * 0.4, out = [], stack = []; const seen = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { if (s[i] < cut || seen[i]) continue;
+    let a = 0, x0 = w, x1 = 0, y0 = h, y1 = 0; seen[i] = 1; stack.push(i);
+    while (stack.length) { const p = stack.pop(), x = p % w, y = (p / w) | 0; a++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && !seen[p-1] && s[p-1] >= cut) { seen[p-1] = 1; stack.push(p-1); } if (x < w-1 && !seen[p+1] && s[p+1] >= cut) { seen[p+1] = 1; stack.push(p+1); }
+      if (y > 0 && !seen[p-w] && s[p-w] >= cut) { seen[p-w] = 1; stack.push(p-w); } if (y < h-1 && !seen[p+w] && s[p+w] >= cut) { seen[p+w] = 1; stack.push(p+w); } }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1; if (a < 4 || a < 0.4 * bw * bh || bw > 5 * bh || bh > 5 * bw) continue;
+    let m = 0, mx = 0, my = 0; const ax = Math.max(0, x0 - 2), bx = Math.min(w - 1, x1 + 2), ay = Math.max(0, y0 - 2), by = Math.min(h - 1, y1 + 2);
+    for (let y = ay; y <= by; y++) for (let x = ax; x <= bx; x++) { const v = s[y*w+x] - low; if (v > 0) { m += v; mx += v * x; my += v * y; } }
+    out.push({ x: mx / m + 0.5, y: my / m + 0.5, a, edge: x0 < 1 || y0 < 1 || x1 > w - 2 || y1 > h - 2 }); }
+  return out.sort((p, q) => q.a - p.a).slice(0, most);
+}
+
+// Small linear solve (Gauss), A is n*n rows, B holds columns.
+function solve(A, B) { const n = A.length, M = A.map((r, i) => [...r, ...B[i]]), w = M[0].length;
+  for (let c = 0; c < n; c++) { let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r; if (Math.abs(M[p][c]) < 1e-14) return null; [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const k = M[r][c] / M[c][c]; for (let j = c; j < w; j++) M[r][j] -= k * M[c][j]; } }
+  return M.map((r, i) => r.slice(n).map((v) => v / r[i])); }
+
+const CAM = [0.021, 0.055, -0.005]; // camera lens from the phone's middle (iPhone 14 Pro, main and ultra wide are both near here)
+const HAND = [0, -0.075, 0];
+
+class Tracker {
+  constructor() { this.imu = []; this.lag = 45; this.doubt = 3; this.size(0.5, 0.28); this.focal = 0.3756; this.reset(); }
+  size(w, h) { this.dots = [[-w/2, h/2, 0], [w/2, h/2, 0], [w/2, -h/2, 0], [-w/2, -h/2, 0]]; this.w = w; this.h = h; }
+  reset() { this.st = null; this.b = 0; this.sb = 1; this.seenAt = -1e9; this.bad = 0; this.probes = null; this.heard = 0; }
+  // t ms, q device to gravity frame (free heading), a true acceleration in device axes without gravity
+  motion(t, q, a) { this.imu.push({ t, q, a: rot(q, a) }); if (this.imu.length > 240) this.imu.shift(); }
+  at(t) { const u = this.imu; let i = u.length - 1; if (i < 0) return null; if (t >= u[i].t) return u[i]; while (i > 0 && u[i - 1].t > t) i--; if (!i) return u[0]; const p = u[i - 1], n = u[i], k = (t - p.t) / Math.max(n.t - p.t, 1e-6); return { t, q: lerp(p.q, n.q, k), a: p.a.map((v, j) => v + (n.a[j] - v) * k) }; }
+  // Carry the state forward with the accelerometer. State per axis: place, speed, sensor bias.
+  carry(st, to, b = this.b) { let { p, v, bias, P, t } = st; if (to <= t) return { ...st }; p = [...p]; v = [...v]; P = P.map((m) => m.map((r) => [...r]));
+    const Y = axis(0, 1, 0, b);
+    while (t < to) { const n = Math.min(to, t + 8), dt = (n - t) / 1000, s = this.at((t + n) / 2), a = rot(Y, s.a);
+      for (let i = 0; i < 3; i++) { const c = a[i] - bias[i]; p[i] += v[i] * dt + c * dt * dt / 2; v[i] += c * dt;
+        const m = P[i], F = [[1, dt, -dt*dt/2], [0, 1, -dt], [0, 0, 1]], N = F.map((r) => [0,1,2].map((j) => r[0]*m[0][j] + r[1]*m[1][j] + r[2]*m[2][j]));
+        P[i] = N.map((r) => F.map((f) => r[0]*f[0] + r[1]*f[1] + r[2]*f[2])); const sa = 0.8 + 0.12 * Math.abs(c); P[i][1][1] += sa * sa * dt * 0.02; P[i][0][0] += 1e-8; P[i][2][2] += 0.0025 * dt; }
+      t = n; }
+    return { p, v, bias, P, t }; }
+  lens(p, q) { return add(p, rot(q, CAM)); }
+  // Pixel of a world point; view = {w,h,f} of the upright (portrait) picture.
+  project(m, c, q, view) { const d = rot(inv(q), add(m, c, -1)); return d[2] > -0.05 ? null : [view.w / 2 + view.f * d[0] / -d[2], view.h / 2 - view.f * d[1] / -d[2]]; }
+  // Least squares over place of the lens and heading error; heading keeps what it knew (sigma sb).
+  fit(pairs, qg, view, c0, b0, bp, sb, px) {
+    let x = [...c0, b0]; const res = (x) => { const q = mul(axis(0, 1, 0, x[3]), qg), r = []; for (const [i, s] of pairs) { const u = this.project(this.dots[i], x, q, view); if (!u) return null; r.push((u[0] - s.x) / px, (u[1] - s.y) / px); } r.push((x[3] - bp) / sb); return r; };
+    let r = res(x), H; if (!r) return null; const sum = (r) => r.reduce((a, b) => a + b * b, 0); let mu = 1e-3;
+    for (let k = 0; k < 14; k++) { const J = [0,1,2,3].map((j) => { const y = [...x]; y[j] += 1e-5; const n = res(y); return n && n.map((v, i) => (v - r[i]) / 1e-5); }); if (J.some((j) => !j)) return null;
+      H = J.map((a) => J.map((b) => a.reduce((s, v, i) => s + v * b[i], 0))); const g = J.map((a) => [a.reduce((s, v, i) => s + v * r[i], 0)]);
+      const d = solve(H.map((h, i) => h.map((v, j) => i === j ? v * (1 + mu) : v)), g); if (!d) return null;
+      const y = x.map((v, i) => v - d[i][0]), n = res(y); if (n && sum(n) < sum(r)) { const gain = sum(r) - sum(n); x = y; r = n; mu /= 5; if (gain < 1e-6) break; } else { mu *= 8; if (mu > 1e6) break; } }
+    const C = solve(H, [0,1,2,3].map((i) => [0,1,2,3].map((j) => +(i === j)))); if (!C) return null;
+    return { c: x.slice(0, 3), b: x[3], cov: C, rms: Math.sqrt(sum(r.slice(0, -1)) / (pairs.length * 2)) * px, cost: sum(r) }; }
+  // First sighting: all four dots, no idea of the heading yet.
+  find(list, qg, view) { const ray = (s) => { const d = rot(qg, [(s.x - view.w / 2) / view.f, -(s.y - view.h / 2) / view.f, -1]), m = Math.hypot(...d); return d.map((v) => v / m); };
+    let best = null; const n = Math.min(list.length, 7), R = list.map(ray);
+    for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) for (let c = b + 1; c < n; c++) for (let d = c + 1; d < n; d++) {
+      const id = [a, b, c, d], as = id.map((i) => list[i].a); if (Math.max(...as) > 5 * Math.min(...as)) continue;
+      const mid = id.reduce((s, i) => add(s, R[i], 0.25), [0, 0, 0]), head = Math.atan2(mid[0], -mid[2]), side = (i) => { const z = rot(axis(0, 1, 0, head), R[i]); return Math.atan2(z[0], -z[2]); };
+      id.sort((i, j) => R[j][1] - R[i][1]); const t = id.slice(0, 2).sort((i, j) => side(i) - side(j)), l = id.slice(2).sort((i, j) => side(i) - side(j));
+      const pairs = [[0, list[t[0]]], [1, list[t[1]]], [2, list[l[1]]], [3, list[l[0]]]], tall = (Math.hypot(...add(R[t[0]], R[l[0]], -1)) + Math.hypot(...add(R[t[1]], R[l[1]], -1))) / 2, far = this.h / Math.max(tall, 0.01); if (far > 6) continue;
+      for (const th of [-0.5, -0.2, 0.2, 0.5]) { const b0 = head + th, m = rot(axis(0, 1, 0, b0), mid), f = this.fit(pairs, qg, view, m.map((v) => -v * far), b0, head, 0.5, 0.6); if (f && f.c[2] > 0.15 && (!best || f.cost < best.cost)) best = { ...f, pairs, size: Math.max(view.f * this.w / Math.max(f.c[2], 0.2), 1) }; } }
+    return best && best.rms < Math.max(1.6, best.size * 0.012) ? best : null; }
+  // Delay between picture and sensors: two shadow copies believe in a slightly shorter and longer delay.
+  // Whichever is surprised less by the next picture is nearer the truth. (Comparing turns alone is fooled when the hand moves and turns together.)
+  learnLag(pairs, tr, view) { const step = 14; this.probes ||= [-step, 0, step].map((d) => ({ d, st: null, e: 0 }));
+    const surprise = this.probes.map((o) => { const tc = tr - this.lag - o.d, s = this.at(tc), lap = o.st && tc - o.st.t; if (!o.st || lap > 60 || lap < 1) { o.st = { ...this.st, bias: [0, 0, 0], t: tc }; o.b = this.b; return null; }
+      const st = this.carry(o.st, tc, o.b), q = mul(axis(0, 1, 0, o.b), s.q), fit = this.fit(pairs, s.q, view, this.lens(st.p, q), o.b, o.b, 0.0008, 0.4); if (!fit) { o.st = null; return null; }
+      o.b += (this.b - o.b) * 0.1; const z = this.middle(fit, s.q), e = Math.hypot(z[0] - st.p[0], z[1] - st.p[1]); this.correct(st, z, fit, 0); o.st = st; return Math.min(e, 0.06) ** 2; });
+    if (surprise.includes(null)) return; this.probes.forEach((o, i) => { o.e = o.e * 0.994 + surprise[i]; }); const [a, b, c] = this.probes.map((o) => o.e), swing = Math.max(a, c) - Math.min(a, b, c); this.heard = (this.heard || 0) + 1;
+    if (this.heard < 30 || swing < 2e-5 || swing < 0.08 * b) return; const curve = a - 2 * b + c, want = curve > 0.05 * swing ? Math.max(-step, Math.min(step, step * 0.5 * (a - c) / curve)) : a < c ? -step : step;
+    this.lag = Math.max(5, Math.min(170, this.lag + want * Math.max(0.004, 0.6 / this.heard))); }
+  middle(fit, q) { return add(fit.c, rot(mul(axis(0, 1, 0, fit.b), q), CAM), -1); }
+  // Correct place, speed and bias by how far the guess was off. blur: metres of doubt from turning fast.
+  correct(st, z, fit, blur) { st.bias = [...st.bias]; for (let i = 0; i < 3; i++) { const P = st.P[i], r = Math.max(fit.cov[i][i], 0) + (i === 2 ? 1e-4 : 4e-6) + blur * blur, S = P[0][0] + r, K = [P[0][0] / S, P[1][0] / S, P[2][0] / S], y = z[i] - st.p[i]; st.p[i] += K[0] * y; st.v[i] += K[1] * y; st.bias[i] = Math.max(-0.6, Math.min(0.6, st.bias[i] + K[2] * y)); st.P[i] = P.map((row, a) => row.map((v, c) => v - K[a] * P[0][c])); } }
+  // One camera picture. grab(x,y,w,h,scale) gives RGBA of that part of the upright picture, shrunk by scale.
+  picture(tr, W, H, grab) { const view = { w: W, h: H, f: this.focal * Math.max(W, H) }, tc = tr - this.lag, s = this.at(tc); if (!s) return null;
+    const rim = this.st ? 0.024 * view.f / Math.max(this.st.p[2], 0.2) + 3 : 6, whole = (p) => p.x > rim && p.y > rim && p.x < W - rim && p.y < H - rim;
+    let st = this.st, pairs = null, fit = null, list; if (st && tc - this.seenAt > 900) st = this.st = null;
+    if (st) { st = this.carry(st, tc); const q = mul(axis(0, 1, 0, this.b), s.q), c = this.lens(st.p, q), at = this.dots.map((d) => this.project(d, c, q, view)), seen = at.filter((u) => u && u[0] > -60 && u[0] < W + 60 && u[1] > -60 && u[1] < H + 60);
+      if (seen.length > 1) { const span = Math.hypot(this.w, this.h) * view.f / Math.max(c[2], 0.2), age = tc - this.seenAt, pad = span * 0.22 + 25 + Math.min(age, 400) * 0.35;
+        const x0 = Math.max(0, Math.floor(Math.min(...seen.map((u) => u[0])) - pad)), y0 = Math.max(0, Math.floor(Math.min(...seen.map((u) => u[1])) - pad)), x1 = Math.min(W, Math.ceil(Math.max(...seen.map((u) => u[0])) + pad)), y1 = Math.min(H, Math.ceil(Math.max(...seen.map((u) => u[1])) + pad));
+        if (x1 - x0 > 24 && y1 - y0 > 24) { const k = Math.min(1, 420 / Math.max(x1 - x0, y1 - y0)), w = Math.round((x1 - x0) * k), h = Math.round((y1 - y0) * k); list = spots(grab(x0, y0, x1 - x0, y1 - y0, w, h), w, h).filter((p) => !p.edge).map((p) => ({ x: x0 + p.x * (x1 - x0) / w, y: y0 + p.y * (y1 - y0) / h, a: p.a })).filter(whole);
+          // Match by shape: allow a common shift, then nearest.
+          let best = null; for (let i = 0; i < 4; i++) if (at[i]) for (const p of list) { const dx = p.x - at[i][0], dy = p.y - at[i][1]; if (Math.hypot(dx, dy) > pad) continue; const got = []; let e = 0; for (let j = 0; j < 4; j++) { if (!at[j]) continue; let m = null, md = span * 0.07 + 5; for (const o of list) { const g = Math.hypot(o.x - at[j][0] - dx, o.y - at[j][1] - dy); if (g < md && !got.some((z) => z[1] === o)) { md = g; m = o; } } if (m) { got.push([j, m]); e += md; } } const score = got.length * 1000 - e - 0.3 * Math.hypot(dx, dy); if (got.length > 1 && (!best || score > best.score)) best = { score, got }; }
+          if (best) { pairs = best.got; fit = this.fit(pairs, s.q, view, c, this.b, this.b, this.sb, 0.4); if (fit && fit.rms > Math.max(1.4, span * 0.008)) fit = null;
+            // A dot that should be in plain view but was not found means the others were taken for the wrong ones.
+            if (fit && pairs.length < 4) { const q = mul(axis(0, 1, 0, fit.b), s.q), far = rim + span * 0.05; if (this.dots.some((d, j) => { if (pairs.some(([i]) => i === j)) return false; const u = this.project(d, fit.c, q, view); return u && u[0] > far && u[1] > far && u[0] < W - far && u[1] < H - far; })) fit = null; } } } } }
+    let first = false; if (!fit && tc - this.seenAt > 60) { const k = Math.min(1, 640 / Math.max(W, H)), w = Math.round(W * k), h = Math.round(H * k); list = spots(grab(0, 0, W, H, w, h), w, h).filter((p) => !p.edge).map((p) => ({ x: p.x / k, y: p.y / k, a: p.a })).filter(whole); fit = this.find(list, s.q, view); if (fit) { pairs = fit.pairs; first = true; } }
+    this.view = view; this.shown = pairs && fit ? pairs.map(([, p]) => p) : [];
+    if (!fit) { this.probes = null; return null; }
+    if (this.st) this.learnLag(pairs, tr, view);
+    this.rms = fit.rms; const z = this.middle(fit, s.q);
+    if (st && first && Math.hypot(...add(z, st.p, -1)) < 0.15) first = false;
+    const off = st ? Math.hypot(...add(z, st.p, -1)) : 0; if (st && off > 0.3 && ++this.bad < 4) return null; if (!st || first || off > 0.3) { this.st = { p: z, v: [0, 0, 0], bias: [0, 0, 0], t: tc, P: [0,1,2].map(() => [[1e-4,0,0],[0,1,0],[0,0,0.01]]) }; this.b = fit.b; this.sb = Math.max(Math.sqrt(fit.cov[3][3]), 0.02); this.bad = 0; this.seenAt = tc; return z; }
+    this.bad = 0; this.b = fit.b; this.sb = Math.sqrt(Math.max(fit.cov[3][3], 1.5e-6) + 2e-8);
+    const o = this.at(tc - 8), turn = 2 * Math.hypot(...mul(s.q, inv(o.q)).slice(0, 3)) / 8; this.correct(st, z, fit, turn * this.doubt * Math.hypot(...fit.c));
+    this.st = st; this.seenAt = tc; return z; }
+  // Place now. Without a sighting the sensors carry it for a while, then it eases to a stop.
+  now(t, raw = false) { if (!this.st) return null; const blind = t - this.seenAt - this.lag, u = this.imu[this.imu.length - 1]; let p, v, q = mul(axis(0, 1, 0, this.b), u.q);
+    if (raw) { p = this.st.p; v = [0, 0, 0]; q = mul(axis(0, 1, 0, this.b), this.at(this.st.t).q); } else { const s = this.carry(this.st, Math.min(t, this.seenAt + this.lag + 350)); p = s.p; v = blind > 350 ? [0, 0, 0] : s.v; }
+    return { p: add(p, rot(q, HAND)), v, q, blind }; }
+}
+return { Tracker, spots, pose, mul, axis, inv, rot, add, CAM, HAND };
+})();
+if (typeof module !== 'undefined') module.exports = TRACK;
+
+{
+const { mul, axis, inv, rot, pose, Tracker } = TRACK, $ = (id) => document.getElementById(id), now = () => performance.now();
+const load = (u) => new Promise((ok, no) => { const s = document.createElement('script'); s.src = u; s.onload = ok; s.onerror = no; document.head.append(s); });
+const CODE = location.hash.startsWith('#t-') ? location.hash.slice(3) : [...crypto.getRandomValues(new Uint8Array(12))].map((b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+async function direct() {
+  await load('https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js');
+  const isPhone = location.hash.startsWith('#t-'), opts = window.PEER_OPTS || {}, hears = new Map(), changed = []; let conn = null, theirs = null, mine = {}, stamp = 0;
+  const tell = () => changed.forEach((f) => f({}));
+  const take = (c) => { if (!c) return; c.on('open', () => { conn = c; c.send({ p: mine }); }); c.on('data', (d) => { if (c !== conn) return; if (d?.p) { theirs = d.p; stamp = Date.now(); tell(); } else hears.get(d?.k)?.forEach((f) => f({ data: d.d, peer: c.peer, isMe: true })); });
+    c.on('close', () => { if (c === conn) { conn = theirs = null; tell(); if (isPhone) setTimeout(call, 800); } }); };
+  const peer = isPhone ? new Peer(opts) : new Peer('raket-' + CODE, opts), call = () => { if (!conn) take(peer.connect('raket-' + CODE, { reliable: false, serialization: 'json' })); };
+  peer.on('error', () => { if (isPhone) setTimeout(call, 1500); }); peer.on('disconnected', () => setTimeout(() => !peer.destroyed && peer.reconnect(), 1000)); if (!isPhone) peer.on('connection', take);
+  await new Promise((ok) => peer.once('open', ok)); if (isPhone) call();
+  return { emit: async (k, d) => { if (conn?.open) conn.send({ k, d }); }, on: (k, f) => { hears.set(k, [...(hears.get(k) || []), f]); }, presence: async (p) => { mine = { ...mine, ...p }; if (conn?.open) conn.send({ p: mine }); },
+    peers: () => theirs ? [{ peer: conn.peer, isMe: true, presence: theirs, updatedAt: stamp }] : [], onPeers: (f) => { changed.push(f); f({}); } };
+}
+
+const r4 = (v) => v.map((n) => Math.round(n * 1e4) / 1e4), store = { get: (k, d) => { try { return localStorage[k] ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage[k] = v; } catch {} } };
+
+// ---------- phone ----------
+async function phone() {
+  $('tel').hidden = false; const T = new Tracker(), video = $('cam'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+  let room = null, ping = null, cal = 0, acc = null, lens = '', backs = [], use = 0, frames = [], cost = 0, sized = false, stream = null, hz = 0, lock = null, lastMotion = 0;
+  direct().then((r) => { room = r; r.presence({ role: 'telefon' }); r.on('ping', (m) => { const d = m.data; if (!Number.isFinite(d?.n)) return; ping = [d.n, now()]; if (d.w > 0.05 && d.w < 3 && d.h > 0.03 && d.h < 2 && (Math.abs(d.w - T.w) + Math.abs(d.h - T.h) > 1e-4 || !sized)) { sized = true; T.size(d.w, d.h); T.reset(); } }); }).catch(() => $('tinfo').textContent = 'Bağlantı kütüphanesi yüklenemedi');
+  const stamp = (e) => { const t = now(); return Math.abs(t - e.timeStamp) < 200 ? e.timeStamp : t; };
+  const sense = (e) => { if (e.beta == null) return; const q = pose(e.alpha || 0, e.beta, e.gamma), t = stamp(e); lastMotion = t; T.motion(t, q, acc ? acc(q) : [0, 0, 0]); send(); };
+  // iPhones report acceleration with the opposite sign of the web standard. Gravity, reported the same way, tells which one this is.
+  const push = (e) => { const a = e.acceleration, g = e.accelerationIncludingGravity; if (a?.x == null || g?.x == null) return; acc = (q) => { const up = rot(inv(q), [0, 1, 0]), s = (g.x - a.x) * up[0] + (g.y - a.y) * up[1] + (g.z - a.z) * up[2] < 0 ? -1 : 1; return [a.x * s, a.y * s, a.z * s]; }; };
+  const send = () => { if (!room) return; const t = now(), g = T.now(t), r = g && T.now(t, true); const age = frames.length ? t - frames[frames.length - 1] : 9999;
+    room.emit('at', { t, ping, cal, q: r4(g ? g.q : T.imu[T.imu.length - 1].q), p: g && r4(g.p), v: g && r4(g.v), raw: r && r4(r.p), rq: r && r4(r.q), blind: g ? Math.round(g.blind) : 9999, cam: { fps: frames.length / 2, ms: Math.round(cost * 10) / 10, lag: Math.round(T.lag), lens, size: video.videoWidth + 'x' + video.videoHeight, n: T.shown?.length || 0, rms: Math.round((T.rms || 0) * 100) / 100, age: Math.round(age) } })?.catch(() => {}); };
+  const picture = (t0, meta) => { video.requestVideoFrameCallback(picture); const t = now(), at = meta?.captureTime && Math.abs(t - meta.captureTime) < 250 ? meta.captureTime : t; frames.push(t); while (t - frames[0] > 2000) frames.shift();
+    const vw = video.videoWidth, vh = video.videoHeight, ang = screen.orientation?.angle ?? window.orientation ?? 0; if (!vw || !T.imu.length || !sized) return; const turned = vw > vh && (Math.abs(ang) === 90 || ang === 270), left = ang === 90, W = turned ? vh : vw, H = turned ? vw : vh;
+    T.picture(at, W, H, (x, y, w, h, dw, dh) => { if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; } if (!turned) cx.drawImage(video, x, y, w, h, 0, 0, dw, dh); else { const k = dw / w; left ? cx.setTransform(0, k, -k, 0, (W - x) * k, -y * k) : cx.setTransform(0, -k, k, 0, -x * k, (H - y) * k); cx.drawImage(video, 0, 0); cx.setTransform(1, 0, 0, 1, 0, 0); } return cx.getImageData(0, 0, dw, dh).data; });
+    cost += (now() - t - cost) * 0.05; };
+  const open = async (id) => { stream?.getTracks().forEach((k) => k.stop()); const base = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } };
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: id ? { ...base, deviceId: { exact: id } } : { ...base, facingMode: { ideal: 'environment' } } }); video.srcObject = stream; await video.play().catch(() => {});
+    lens = stream.getVideoTracks()[0].label || ''; T.focal = /ultra/i.test(lens) ? 0.3756 : /tele/i.test(lens) ? 2.1 : 0.693; T.reset(); };
+  const pick = async () => { // one real lens at a time: the ultra wide keeps the PC screen in view while the hand turns
+    const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'), wide = all.find((d) => /ultra/i.test(d.label)), main = all.find((d) => /^(back camera|arka kamera)$/i.test(d.label.trim())); backs = [wide, main].filter(Boolean); if (backs.length) await open(backs[0].deviceId); $('swap').hidden = backs.length < 2; };
+  $('swap').onclick = async () => { use = (use + 1) % backs.length; await open(backs[use].deviceId).catch((e) => $('tinfo').textContent = 'Mercek açılamadı: ' + e.name); };
+  $('big').onclick = () => { cal++; awake(); }; const awake = async () => { try { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } catch {} };
+  $('go').onclick = async () => { try { const got = await Promise.all([window.DeviceOrientationEvent, window.DeviceMotionEvent].filter((E) => E?.requestPermission).map((E) => E.requestPermission()));
+      if (got.some((g) => g !== 'granted')) { $('why').textContent = 'Hareket izni verilmedi. Sayfayı yenileyip "İzin Ver"i seç.'; return; }
+      addEventListener('devicemotion', push); addEventListener('deviceorientation', sense);
+      await open(); $('ask').hidden = true; $('on').hidden = false; await pick(); awake(); video.requestVideoFrameCallback(picture);
+      setTimeout(() => { if (!lastMotion) $('tinfo').textContent = 'Hareket sensöründen veri gelmiyor.'; }, 2500);
+    } catch (e) { $('why').textContent = e?.name === 'NotAllowedError' ? 'Kamera izni verilmedi. Sayfayı yenileyip izin ver.' : 'Kamera açılamadı (' + (e?.name || e) + ')'; } };
+  setInterval(() => { if ($('on').hidden) return; const ok = T.st && now() - T.seenAt < 700; $('tel').className = ok ? 'ok' : 'lost'; $('tstate').textContent = !room?.peers().length ? 'Bilgisayar bekleniyor' : ok ? 'Ekranı görüyor' : 'Ekranı göremiyor'; if (lastMotion) $('tinfo').textContent = lens + ', saniyede ' + Math.round(frames.length / 2) + ' kare'; }, 300);
+}
+
+// ---------- computer ----------
+async function pc() {
+  $('pc').hidden = false; const inch = $('inch'); inch.value = store.get('kamera-inch', '24'); $('gain').value = store.get('kamera-gain', '1');
+  const dots = [...document.querySelectorAll('.dot')], geo = {}; const place = () => { const W = innerWidth, H = innerHeight, d = Math.round(H * 0.14), m = Math.round(H * 0.025); dots.forEach((e, i) => { e.style.width = e.style.height = d + 'px'; e.style[i % 3 ? 'right' : 'left'] = m + 'px'; e.style[i < 2 ? 'top' : 'bottom'] = m + 'px'; });
+    const v = Math.min(60, Math.max(10, +inch.value || 24)), k = v * 0.0254 / Math.hypot(screen.width, screen.height); geo.w = (W - d - 2 * m) * k; geo.h = (H - d - 2 * m) * k; }; place(); addEventListener('resize', place); inch.oninput = () => { store.set('kamera-inch', inch.value); place(); };
+  load('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js').then(() => { const u = location.href.split('#')[0] + '#t-' + CODE, q = qrcode(0, 'M'); q.addData(u); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize: 4, margin: 12, scalable: true }); $('link').textContent = u; });
+  await load('https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js').catch(() => $('pcmsg').textContent = '3D görüntü yüklenemedi, sayfayı yenile.'); const G = window.THREE; if (!G) return;
+  const R = new G.WebGLRenderer({ antialias: true }); R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.shadowMap.enabled = true; $('pc').prepend(R.domElement);
+  const S = new G.Scene(); S.background = new G.Color('#dff1fb'); const cam = new G.PerspectiveCamera(45, 1, 0.05, 30); cam.position.set(0, 0.75, 1.75); cam.lookAt(0, 0.08, -0.7); const size = () => { R.setSize(innerWidth, innerHeight, false); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); }; addEventListener('resize', size); size();
+  const M = (c, o = {}) => new G.MeshStandardMaterial({ color: c, roughness: 0.7, ...o }), box = (w, h, d, c, x, y, z) => { const m = new G.Mesh(new G.BoxGeometry(w, h, d), M(c)); m.position.set(x, y, z); m.receiveShadow = true; S.add(m); return m; };
+  box(12, 0.02, 12, '#a9cba9', 0, -0.76, -2); box(1.525, 0.03, 2.74, '#1f6fb2', 0, -0.015, -1.37); for (const x of [-0.75, 0, 0.75]) box(x ? 0.02 : 0.006, 0.002, 2.74, '#ffffff', x, 0.001, -1.37); for (const z of [-0.01, -2.73]) box(1.525, 0.002, 0.02, '#ffffff', 0, 0.001, z); box(1.7, 0.15, 0.01, '#f4f8fa', 0, 0.075, -1.37).material.opacity = 1; for (const [x, z] of [[-0.6, -0.3], [0.6, -0.3], [-0.6, -2.4], [0.6, -2.4]]) box(0.05, 0.73, 0.05, '#5a6b75', x, -0.39, z);
+  S.add(new G.HemisphereLight('#ffffff', '#a9c4b4', 0.6)); const sun = new G.DirectionalLight('#fff6e0', 0.45); sun.position.set(0.6, 3, 1.4); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -1.6, right: 1.6, top: 2, bottom: -2.4 }); S.add(sun);
+  const paddle = new G.Group(), home = [0, 0.1, 0.18]; S.add(paddle); const disc = (r, h, c, z) => { const m = new G.Mesh(new G.CylinderGeometry(r, r, h, 48), M(c)); m.rotation.x = Math.PI / 2; m.position.set(0, 0.175, z); m.castShadow = true; paddle.add(m); }; disc(0.088, 0.008, '#c98d4e', 0); disc(0.085, 0.004, '#d5334b', 0.006); disc(0.085, 0.004, '#22252b', -0.006); const grip = new G.Mesh(new G.BoxGeometry(0.03, 0.11, 0.022), M('#b0733a')); grip.position.y = 0.05; grip.castShadow = true; paddle.add(grip);
+  const ball = new G.Mesh(new G.SphereGeometry(0.024, 24, 16), M('#ff9c2b')); ball.castShadow = true; S.add(ball); let b = null, results = []; const serve = () => { b = { t: -0.5, x: (Math.random() * 2 - 1) * 0.5, back: false }; }; serve();
+  let ac = null; addEventListener('pointerdown', () => { ac ||= new AudioContext(); }); const tick = (f) => { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.frequency.value = f; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.07); o.connect(g).connect(ac.destination); o.start(); o.stop(t + 0.08); };
+  // ---- the link ----
+  let s = null, arrived = 0, mid = null, yaw = 0, want = false, calSeen = null, pings = new Map(), n = 0, trips = [], offset = 0, way = 0, times = [], log = [];
+  const centre = () => { if (!s?.p) { want = true; return; } mid = [...s.p]; const f = rot(s.q, [0, 1, -1]); yaw = Math.atan2(-f[0], -f[2]); want = false; };
+  const good = (v, k) => Array.isArray(v) && v.length === k && v.every(Number.isFinite);
+  const hear = (m) => { const d = m.data; if (!good(d?.q, 4) || !Number.isFinite(d.t) || (d.p && !(good(d.p, 3) && good(d.v, 3) && good(d.raw, 3) && good(d.rq, 4)))) return; const t = now(); if (!s) { $('pair').hidden = true; $('top').hidden = $('bar').hidden = false; calSeen = d.cal; results = []; want = true; } s = d; arrived = t;
+    if (d.cal !== calSeen) { calSeen = d.cal; want = true; } if (want && d.p && d.blind < 100) centre(); times.push(t); while (t - times[0] > 2000) times.shift(); log.push([d.p ? d.blind : 9999, d.cam]); if (log.length > 1800) log.shift();
+    if (Array.isArray(d.ping) && pings.has(d.ping[0])) { const t0 = pings.get(d.ping[0]); pings.delete(d.ping[0]); const trip = t - t0 - (d.t - d.ping[1]); if (trip > 0 && trip < 3000) { trips.push([trip, d.ping[1] - t0 - trip / 2]); if (trips.length > 12) trips.shift(); offset = trips.reduce((a, c) => c[0] < a[0] ? c : a)[1]; way = [...trips].sort((a, c) => a[0] - c[0])[trips.length >> 1][0] / 2; } } };
+  $('fix').onclick = () => { want = true; centre(); $('fix').blur(); }; addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target === document.body) centre(); }); $('gain').onchange = () => store.set('kamera-gain', $('gain').value);
+  const sees = () => { const v = log.slice(-300); return v.length ? Math.round(100 * v.filter((r) => r[0] < 60).length / v.length) : 0; };
+  $('copy').onclick = () => { const c = s?.cam || {}, blind = log.map((r) => r[0]).filter((v) => v < 9999).sort((x, y) => x - y); navigator.clipboard.writeText(JSON.stringify({ lens: c.lens, size: c.size, fps: c.fps, ms: c.ms, camLag: c.lag, rms: c.rms, link: Math.round(way), rate: times.length / 2, sees: sees(), blind95: blind[Math.floor(blind.length * 0.95)], lost: log.filter((r) => r[0] >= 9999).length / (log.length || 1), dist: s?.p?.[2], inch: inch.value, hits: results.join('') })).then(() => $('copy').textContent = 'Kopyalandı', () => $('copy').textContent = 'Kopyalanamadı'); setTimeout(() => $('copy').textContent = 'Ölçümü kopyala', 2500); };
+  setInterval(() => { if (!s) return; const c = s.cam || {}, old = now() - arrived > 1500; $('stats').textContent = 'Bağlantı ' + Math.round(way) + ' ms, kamera ' + c.lag + ' ms' + ($('lead').checked ? ' (sensörle kapatılıyor)' : '') + ', ' + Math.round(c.fps) + ' kare/sn, ekranı görme %' + sees() + (s.p ? ', uzaklık ' + Math.round(s.p[2] * 100) + ' cm' : ''); $('warn').textContent = old ? 'Telefondan veri gelmiyor' : s.blind > 700 ? 'Kamera pembe noktaları göremiyor' : ''; $('score').textContent = results.length ? 'Son ' + results.length + ' topta ' + results.reduce((a, r) => a + r, 0) : 'Topu karşıla'; }, 300);
+  // ---- drawing ----
+  const q = new G.Quaternion(), pos = new G.Vector3(...home), aim = new G.Vector3(), up = new G.Vector3(); let before = now();
+  const frame = () => { requestAnimationFrame(frame); const t = now(), dt = Math.min((t - before) / 1000, 0.05); before = t;
+    if (s) { const lead = $('lead').checked, h = lead || !s.rq ? s.q : s.rq; q.set(...mul(axis(0, 1, 0, -yaw), h)).normalize(); paddle.quaternion.slerp(q, 1 - Math.exp(-dt / 0.01));
+      if (s.p && mid) { const g = +$('gain').value, age = lead && trips.length ? Math.min(Math.max(t + offset - s.t, 0), 70) / 1000 : 0, p = lead ? s.p.map((v, i) => v + s.v[i] * age) : s.raw, d = p.map((v, i) => (v - mid[i]) * g), flat = $('flat').checked; aim.set(home[0] + d[0], home[1] + (flat ? 0 : d[1]), home[2] + (flat ? 0 : d[2])); aim.clamp(new G.Vector3(-1.1, -0.1, -0.6), new G.Vector3(1.1, 0.7, 0.7)); pos.lerp(aim, 1 - Math.exp(-dt / 0.012)); } paddle.position.copy(pos); }
+    else { paddle.position.set(0.35 * Math.sin(t / 900), home[1], home[2]); }
+    // A ball comes to a random place left or right; only the sideways place counts.
+    b.t += dt; const T1 = 1.15, k = b.t / T1; if (!b.back) { const z = -2.6 + (home[2] + 2.6) * k; ball.visible = k > 0; ball.position.set(b.x * k, k < 0.72 ? 0.024 + 0.3 * (1 - (k / 0.72) ** 2) : 0.024 + 0.24 * Math.sin((k - 0.72) / 0.28 * 1.7), z);
+      if (k >= 1) { up.set(0, 0.175, 0).applyQuaternion(paddle.quaternion); const hit = Math.abs(paddle.position.x + up.x - b.x) < 0.115; if (s?.p) { results.push(+hit); if (results.length > 20) results.shift(); } if (hit) tick(620); b = { ...b, t: 0, back: hit ? 1 : 2, y: ball.position.y }; } }
+    else if (b.back === 1) { const k = b.t / 0.9; ball.position.set(b.x * (1 - k), b.y + 0.9 * k * (1 - k) * 0.6 - b.y * k * 0.7, home[2] - 2.7 * k); if (k > 1) serve(); } else { ball.position.z += 2.2 * dt; ball.position.y -= 0.6 * dt; if (b.t > 0.6) serve(); }
+    R.render(S, cam); }; frame();
+  window.trial = { get s() { return s; }, get x() { return paddle.position.x; }, get mid() { return mid; }, geo, get way() { return way; }, results: () => results };
+  const room = await direct(); room.on('at', hear); room.onPeers(() => { if (s && !room.peers().length) { s = null; $('pair').hidden = false; $('top').hidden = $('bar').hidden = true; $('pcmsg').textContent = 'Telefon ayrıldı. Sayfayı telefonda yenile.'; } });
+  setInterval(() => { n++; pings.set(n, now()); if (pings.size > 20) pings.delete(pings.keys().next().value); room.emit('ping', { n, w: geo.w, h: geo.h })?.catch(() => {}); }, 400); room.presence({ role: 'pc' }).catch(() => {});
+}
+if (location.hash.startsWith('#t-')) phone(); else pc();
+}
+</script></body></html>
