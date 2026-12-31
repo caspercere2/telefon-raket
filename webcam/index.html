@@ -49,7 +49,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
   <div id="on" hidden><h1 id="tstate">Bilgisayar aranıyor</h1><button id="big" type="button">Ortala ve kilitle</button><p class="small">Telefonu raket gibi tut, arkası bilgisayara baksın. Sonra düğmeye bas. Ekran kararır, dokunuşlar sayılmaz.</p></div>
   <div id="lock" hidden><div id="lstate">Kilitli. Oynayabilirsin.</div><div id="ring">Basılı tut</div><div class="small" style="color:#9fb3bf">Açmak için halkayı 1 saniye basılı tut.</div></div>
 </main>
-<script src="follow.js"></script>
+<script src="follow.js?v=2"></script>
 <script>
 {
 const { mul, axis, inv, rot, pose, Hand, Wrist } = FOLLOW, $ = (id) => document.getElementById(id), now = () => performance.now(), args = new URLSearchParams(location.search);
@@ -116,7 +116,7 @@ async function pc() {
   const watch = async (t0, meta) => { video.requestVideoFrameCallback(watch); const t = now(), at = meta?.captureTime && Math.abs(t - meta.captureTime) < 250 ? meta.captureTime : t; T.pics.push(t); while (t - T.pics[0] > 2000) T.pics.shift(); if (!T.kind || (busy && t - busy < 1500)) return; busy = t; try { const pic = await createImageBitmap(video); eyes.postMessage({ t: at, pic }, [pic]); } catch { busy = 0; } };
   $('camgo').onclick = async () => { $('camgo').disabled = true; $('camwhy').textContent = ''; try { await open(); } catch (e) { $('camgo').disabled = false; $('camwhy').textContent = e?.name === 'NotAllowedError' ? 'Kamera izni verilmedi. Adres çubuğundaki kamera simgesinden izin verip tekrar dene.' : e?.name === 'NotReadableError' ? 'Kamera başka bir programda açık. Onu kapatıp tekrar dene.' : 'Kamera bulunamadı (' + (e?.name || e) + ').'; return; }
     $('step1').hidden = true; $('scan').hidden = !!s; $('eye').hidden = false; if (s) { $('pair').hidden = true; $('top').hidden = $('bar').hidden = false; }
-    eyes = new Worker('eyes.js'); eyes.onmessage = seen; eyes.onerror = (e) => { T.err = e.message || 'worker'; }; eyes.postMessage({ start: { model: 'pose_lite.task', cpu: args.has('cpu'), still: args.has('still') } }); video.requestVideoFrameCallback(watch);
+    eyes = new Worker("eyes.js?v=2"); eyes.onmessage = seen; eyes.onerror = (e) => { T.err = e.message || 'worker'; }; eyes.postMessage({ start: { model: 'pose_lite.task', cpu: args.has('cpu'), still: args.has('still') } }); video.requestVideoFrameCallback(watch);
     const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'); if (all.length > 1) { const box = $('cams'), cur = stream.getVideoTracks()[0].getSettings().deviceId; all.forEach((d, i) => box.add(new Option(d.label || 'Kamera ' + (i + 1), d.deviceId, false, d.deviceId === cur))); box.hidden = false; box.onchange = () => open(box.value).catch((e) => { T.err = e.name; }); } };
   $('hand').onchange = () => { W.left = $('hand').value === 'l'; store.set('webcam-hand', $('hand').value); H.forget(); want = true; $('hand').blur(); };
   // ---- the link ----
