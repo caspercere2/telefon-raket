@@ -20,8 +20,8 @@ const START = () => [[4e-4,0,0],[0,1,0],[0,0,0.02]];
 class Hand {
   constructor() { this.imu = []; this.bank = []; for (let l = -60; l <= 260; l += 20) this.bank.push({ lag: l, st: null, e: 0 }); this.pick = this.bank.findIndex((o) => o.lag === 60);
     // An arm stretched towards a near camera looks bigger than the body it is measured by, so camera metres are not the sensor's metres. size: how many times bigger.
-    this.sizes = [0.7, 0.85, 1, 1.2, 1.45, 1.75, 2.1, 2.5].map((k) => ({ k, st: null, e: 0 })); this.size = 1; this.yaw = 0; this.seenAt = -1e9; this.n = 0; this.off = 0; this.sensor = true; this.blindFor = 450; }
-  forget() { for (const o of [...this.bank, ...this.sizes]) o.st = null; }
+    this.sizes = [0.7, 0.85, 1, 1.2, 1.45, 1.75, 2.1, 2.5].map((k) => ({ k, st: null, e: 0 })); this.size = 1; this.yaw = 0; this.seenAt = -1e9; this.n = 0; this.off = 0; this.sensor = true; this.blindFor = 450; this.calm = true; this.shown = null; }
+  forget() { for (const o of [...this.bank, ...this.sizes]) o.st = null; this.shown = null; }
   // q: phone to gravity frame with free heading, a: true acceleration in the phone's directions
   motion(t, q, a) { const h = mul(axis(0, 1, 0, -this.yaw), q), w = rot(h, a), last = this.imu[this.imu.length - 1]; if (last && t <= last.t) t = last.t + 0.1; this.imu.push({ t, a: w, arm: rot(h, ARM) }); if (this.imu.length > 120) this.imu.shift(); }
   at(t, k) { const u = this.imu; let i = u.length - 1; if (i < 0) return [0, 0, 0]; while (i > 0 && u[i - 1].t > t) i--; if (!i || t >= u[i].t) return u[i][k]; const p = u[i - 1], n = u[i], f = (t - p.t) / (n.t - p.t); return p[k].map((v, j) => v + (n[k][j] - v) * f); }
@@ -38,6 +38,9 @@ class Hand {
     this.seenAt = t; if (++this.n > 40 && this.sensor) { const best = (v) => v.reduce((a, o, i) => o.e < v[a].e ? i : a, 0), b = best(this.bank), now = this.bank[this.pick].e; if (this.bank[b].e < now * 0.88 && now > 0.002) this.pick = b;
       // Size moves a little at a time towards the guess that was surprised least.
       const c = this.sizes[best(this.sizes)], near = this.sizes.reduce((a, o) => Math.abs(o.k - this.size) < Math.abs(a.k - this.size) ? o : a); if (c !== near && c.e < near.e * 0.9 && near.e > 0.002) this.size += (c.k - this.size) * 0.04; } }
+  // For drawing. A resting hand is held still, a moving one is passed on at once: the known speed carries the shown place along, and only its error is eased out.
+  show(t, ahead = 0) { const o = this.now(t, ahead); if (!o) { this.shown = null; return null; } const dt = this.shown ? (t - this.shown.t) / 1000 : 1; if (dt > 0.2 || !this.calm) { this.shown = { t, p: o.p, v: Math.hypot(...o.v) }; return o; }
+    const S = this.shown, far = Math.hypot(o.p[0] - S.p[0], o.p[1] - S.p[1]), v = S.v + (Math.hypot(...o.v) - S.v) * (1 - Math.exp(-dt / 0.03)), go = Math.max(0, Math.min(1, (v - 0.06) / 0.25)), rate = 4 + 45 * go + 500 * Math.max(0, far - 0.02), k = 1 - Math.exp(-dt * rate); S.p = S.p.map((q, i) => { const n = q + o.v[i] * dt * go; return n + (o.p[i] - n) * k; }); S.t = t; S.v = v; return { ...o, p: S.p }; }
   get lag() { return this.bank[this.pick].lag; }
   // ahead: ms to look forward, to make up for the screen's own delay.
   now(t, ahead = 0) { const o = this.bank[this.pick]; if (!o.st) return null; const blind = t - this.seenAt, last = this.imu.length ? this.imu[this.imu.length - 1].t : t, s = this.carry(o.st, Math.max(o.st.t, Math.min(t + ahead, this.seenAt + this.blindFor, last + 40 + ahead))), arm = this.at(t, 'arm'); return { p: [s.p[0] - arm[0] * this.size, s.p[1] - arm[1] * this.size], v: s.v, blind }; }

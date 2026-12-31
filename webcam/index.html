@@ -49,7 +49,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
   <div id="on" hidden><h1 id="tstate">Bilgisayar aranıyor</h1><button id="big" type="button">Ortala ve kilitle</button><p class="small">Telefonu raket gibi tut, arkası bilgisayara baksın. Sonra düğmeye bas. Ekran kararır, dokunuşlar sayılmaz.</p></div>
   <div id="lock" hidden><div id="lstate">Kilitli. Oynayabilirsin.</div><div id="ring">Basılı tut</div><div class="small" style="color:#9fb3bf">Açmak için halkayı 1 saniye basılı tut.</div></div>
 </main>
-<script src="follow.js?v=3"></script>
+<script src="follow.js?v=4"></script>
 <script>
 {
 const { mul, axis, inv, rot, pose, Hand, Wrist } = FOLLOW, $ = (id) => document.getElementById(id), now = () => performance.now(), args = new URLSearchParams(location.search);
@@ -138,7 +138,7 @@ async function pc() {
   // ---- drawing ----
   const q = new G.Quaternion(), pos = new G.Vector3(...home), aim = new G.Vector3(), up = new G.Vector3(); let before = now(), gainNow = 1.5;
   const frame = () => { requestAnimationFrame(frame); const t = now(), dt = Math.min((t - before) / 1000, 0.05); before = t;
-    if (s && !first) { q.set(...mul(axis(0, 1, 0, -H.yaw), s.q)).normalize(); paddle.quaternion.slerp(q, 1 - Math.exp(-dt / 0.01)); H.sensor = $('lead').checked; const o = H.now(t, $('lead').checked ? +$('ahead').value : 0);
+    if (s && !first) { q.set(...mul(axis(0, 1, 0, -H.yaw), s.q)).normalize(); paddle.quaternion.slerp(q, 1 - Math.exp(-dt / 0.01)); H.sensor = $('lead').checked; const o = H.show(t, $('lead').checked ? +$('ahead').value : 0);
       if (o && want && o.blind < 200) { mid = [...o.p]; want = false; } if (o && mid) { // Automatic: the way the hand can go inside the picture covers the whole table, near or far.
         const room = Math.max(0.05, view() * 0.43 - Math.abs(mid[0])), want = Math.min(3.2, Math.max(1 / H.size, 0.6 / (0.85 * room))); gainNow += ((+$('gain').value ? +$('gain').value / H.size : want) - gainNow) * 0.05; const g = gainNow; aim.set(home[0] + (o.p[0] - mid[0]) * g, home[1] + ($('flat').checked ? 0 : (o.p[1] - mid[1]) * g), home[2]); aim.clamp(new G.Vector3(-1.1, -0.1, -0.6), new G.Vector3(1.1, 0.7, 0.7)); pos.lerp(aim, 1 - Math.exp(-dt / 0.005)); } paddle.position.copy(pos); }
     else paddle.position.set(0.35 * Math.sin(t / 900), home[1], home[2]);
