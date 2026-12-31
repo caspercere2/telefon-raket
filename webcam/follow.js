@@ -12,7 +12,8 @@ class Wrist { constructor() { this.left = false; this.scale = 0; }
     const mean = (V, k) => use.reduce((s, i) => s + V[i][k], 0) / use.length, a = [mean(A, 0), mean(A, 1)], b = [mean(B, 0), mean(B, 1)]; let n = 0, d = 0; for (const i of use) for (const k of [0, 1]) { n += (A[i][k] - a[k]) * (B[i][k] - b[k]); d += (B[i][k] - b[k]) ** 2; }
     const s = n / d; if (!(s > 20)) return null; this.scale = this.scale ? this.scale + (s - this.scale) * 0.03 : s;
     const p = A[this.left ? 15 : 16]; if (p[2] < 0.4 || p[0] < 0 || p[1] < 0 || p[0] > m.w || p[1] > m.h) return null;
-    return { p: [(m.w / 2 - p[0]) / this.scale, (m.h / 2 - p[1]) / this.scale], sure: p[2], px: [p[0], p[1]] }; } }
+    return { p: [(m.w / 2 - p[0]) / this.scale, (m.h / 2 - p[1]) / this.scale], sure: p[2], px: [p[0], p[1]], fine: Math.max(0.004, 2.5 / this.scale), // a wrist outside the picture is reported at its edge, with full confidence: there the number only means "at least this far"
+      out: [p[0] < 0.07 * m.w ? 1 : p[0] > 0.93 * m.w ? -1 : 0, p[1] < 0.07 * m.h ? 1 : p[1] > 0.93 * m.h ? -1 : 0] }; } }
 
 // One guess of the camera's delay and of its size error, with its own running estimate of place, speed and sensor error for X and Y.
 const START = () => [[4e-4,0,0],[0,1,0],[0,0,0.02]];
@@ -29,10 +30,10 @@ class Hand {
       for (let i = 0; i < 2; i++) { const c = this.sensor ? a[i] * k - bias[i] : 0; p[i] += v[i] * dt + c * dt * dt / 2; v[i] += c * dt; const F = [[1, dt, -dt*dt/2], [0, 1, -dt], [0, 0, 1]], N = F.map((r) => [0,1,2].map((j) => r[0]*P[i][0][j] + r[1]*P[i][1][j] + r[2]*P[i][2][j])); P[i] = N.map((r) => F.map((f) => r[0]*f[0] + r[1]*f[1] + r[2]*f[2])); const s = this.sensor ? 1.2 + 0.25 * Math.abs(c) : 14; P[i][1][1] += s * s * dt * 0.02; P[i][2][2] += 0.004 * dt; }
       t = n; } return { p, v, bias, P, t }; }
   // One webcam picture that arrived at time t and showed the wrist at z.
-  sight(t, z, sure) { let far = 0; const lag = this.lag;
+  sight(t, z, sure, fine = 0.008, out = [0, 0]) { let far = 0; const lag = this.lag;
     for (const o of [...this.bank, ...this.sizes]) { const k = o.k || this.size, tc = t - (o.lag ?? lag), arm = this.at(tc, 'arm'), m = [z[0] + arm[0] * k, z[1] + arm[1] * k]; if (!o.st || tc - o.st.t > 600) { o.st = { p: m, v: [0, 0], bias: [0, 0], t: tc, P: [START(), START()] }; continue; } if (tc <= o.st.t) continue;
-      const st = this.carry(o.st, tc, k), y = [m[0] - st.p[0], m[1] - st.p[1]], e = Math.hypot(...y); o.e = o.e * 0.992 + Math.min(e, 0.08) ** 2; if (o === this.bank[this.pick]) far = e;
-      const speed = Math.hypot(...st.v), r = (0.008 + 0.012 * speed) ** 2 / Math.max(sure, 0.3) ** 2; for (let i = 0; i < 2; i++) { const P = st.P[i], S = P[0][0] + r, K = [P[0][0] / S, P[1][0] / S, P[2][0] / S]; st.p[i] += K[0] * y[i]; st.v[i] += K[1] * y[i]; st.bias[i] = Math.max(-0.8, Math.min(0.8, st.bias[i] + K[2] * y[i])); st.P[i] = P.map((row, a) => row.map((v, c) => v - K[a] * P[0][c])); } o.st = st; }
+      const st = this.carry(o.st, tc, k), y = [m[0] - st.p[0], m[1] - st.p[1]], e = Math.hypot(out[0] ? 0 : y[0], out[1] ? 0 : y[1]); o.e = o.e * 0.992 + Math.min(e, 0.08) ** 2; if (o === this.bank[this.pick]) far = e;
+      const speed = Math.hypot(...st.v), r0 = (fine + 0.012 * speed) ** 2 / Math.max(sure, 0.3) ** 2; for (let i = 0; i < 2; i++) { const r = out[i] && out[i] * y[i] < 0 ? 0.15 ** 2 : r0, P = st.P[i], S = P[0][0] + r, K = [P[0][0] / S, P[1][0] / S, P[2][0] / S]; st.p[i] += K[0] * y[i]; st.v[i] += K[1] * y[i]; st.bias[i] = Math.max(-0.8, Math.min(0.8, st.bias[i] + K[2] * y[i])); st.P[i] = P.map((row, a) => row.map((v, c) => v - K[a] * P[0][c])); } o.st = st; }
     this.off = far > 0.25 ? this.off + 1 : 0; if (this.off > 4) { this.forget(); this.off = 0; } // far from the guess for a while: start again there
     this.seenAt = t; if (++this.n > 40 && this.sensor) { const best = (v) => v.reduce((a, o, i) => o.e < v[a].e ? i : a, 0), b = best(this.bank), now = this.bank[this.pick].e; if (this.bank[b].e < now * 0.88 && now > 0.002) this.pick = b;
       // Size moves a little at a time towards the guess that was surprised least.
