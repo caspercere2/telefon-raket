@@ -34,6 +34,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
     <button id="fix" type="button">Ortala (boşluk)</button>
     <label><input type="checkbox" id="lead" checked>Sensörle tahmin</label>
     <label><input type="checkbox" id="flat">Yalnız sağa sola</label>
+    <label><input type="checkbox" id="flip" checked>Ters dönünce ön kamera</label>
     <label>Hareket <select id="gain"><option value="1">1 kat</option><option value="1.5">1,5 kat</option><option value="2">2 kat</option><option value="3">3 kat</option></select></label>
     <button id="copy" type="button">Ölçümü kopyala</button>
   </div>
@@ -81,12 +82,17 @@ function solve(A, B) { const n = A.length, M = A.map((r, i) => [...r, ...B[i]]),
   return M.map((r, i) => r.slice(n).map((v) => v / r[i])); }
 
 const CAM = [0.021, 0.055, -0.005]; // camera lens from the phone's middle (iPhone 14 Pro, main and ultra wide are both near here)
+const FRONT = [0, 0.068, 0.004]; // the selfie lens, looking the other way
 const HAND = [0, -0.075, 0];
 
 class Tracker {
-  constructor() { this.imu = []; this.lag = 45; this.doubt = 3; this.size(0.5, 0.28); this.focal = 0.3756; this.reset(); }
+  constructor() { this.imu = []; this.lag = 45; this.doubt = 7; this.front = false; this.blindFor = 900; this.size(0.5, 0.28); this.focal = 0.3756; this.reset(); }
   size(w, h) { this.dots = [[-w/2, h/2, 0], [w/2, h/2, 0], [w/2, -h/2, 0], [-w/2, -h/2, 0]]; this.w = w; this.h = h; }
-  reset() { this.st = null; this.b = 0; this.sb = 1; this.seenAt = -1e9; this.bad = 0; this.probes = null; this.heard = 0; }
+  reset() { this.st = null; this.known = 0; this.b = 0; this.sb = 1; this.seenAt = -1e9; this.bad = 0; this.probes = null; this.heard = 0; }
+  // Change of camera without forgetting the place or the heading.
+  use(front, focal) { this.front = front; this.focal = focal; this.probes = null; }
+  // -1..1: how squarely the back of the phone looks at the screen; null while the heading is not known.
+  facing() { const u = this.imu[this.imu.length - 1]; if (!u || !this.known) return null; const d = rot(mul(axis(0, 1, 0, this.b), u.q), [0, 0, -1]), p = this.spot || [0, 0, 1], m = Math.hypot(...p); return -(d[0]*p[0] + d[1]*p[1] + d[2]*p[2]) / m; }
   // t ms, q device to gravity frame (free heading), a true acceleration in device axes without gravity
   motion(t, q, a) { this.imu.push({ t, q, a: rot(q, a) }); if (this.imu.length > 240) this.imu.shift(); }
   at(t) { const u = this.imu; let i = u.length - 1; if (i < 0) return null; if (t >= u[i].t) return u[i]; while (i > 0 && u[i - 1].t > t) i--; if (!i) return u[0]; const p = u[i - 1], n = u[i], k = (t - p.t) / Math.max(n.t - p.t, 1e-6); return { t, q: lerp(p.q, n.q, k), a: p.a.map((v, j) => v + (n.a[j] - v) * k) }; }
@@ -99,9 +105,9 @@ class Tracker {
         P[i] = N.map((r) => F.map((f) => r[0]*f[0] + r[1]*f[1] + r[2]*f[2])); const sa = 0.8 + 0.12 * Math.abs(c); P[i][1][1] += sa * sa * dt * 0.02; P[i][0][0] += 1e-8; P[i][2][2] += 0.0025 * dt; }
       t = n; }
     return { p, v, bias, P, t }; }
-  lens(p, q) { return add(p, rot(q, CAM)); }
+  lens(p, q) { return add(p, rot(q, this.front ? FRONT : CAM)); }
   // Pixel of a world point; view = {w,h,f} of the upright (portrait) picture.
-  project(m, c, q, view) { const d = rot(inv(q), add(m, c, -1)); return d[2] > -0.05 ? null : [view.w / 2 + view.f * d[0] / -d[2], view.h / 2 - view.f * d[1] / -d[2]]; }
+  project(m, c, q, view) { const d = rot(inv(q), add(m, c, -1)); if (this.front) { d[0] = -d[0]; d[2] = -d[2]; } return d[2] > -0.05 ? null : [view.w / 2 + view.f * d[0] / -d[2], view.h / 2 - view.f * d[1] / -d[2]]; }
   // Least squares over place of the lens and heading error; heading keeps what it knew (sigma sb).
   fit(pairs, qg, view, c0, b0, bp, sb, px) {
     let x = [...c0, b0]; const res = (x) => { const q = mul(axis(0, 1, 0, x[3]), qg), r = []; for (const [i, s] of pairs) { const u = this.project(this.dots[i], x, q, view); if (!u) return null; r.push((u[0] - s.x) / px, (u[1] - s.y) / px); } r.push((x[3] - bp) / sb); return r; };
@@ -113,14 +119,14 @@ class Tracker {
     const C = solve(H, [0,1,2,3].map((i) => [0,1,2,3].map((j) => +(i === j)))); if (!C) return null;
     return { c: x.slice(0, 3), b: x[3], cov: C, rms: Math.sqrt(sum(r.slice(0, -1)) / (pairs.length * 2)) * px, cost: sum(r) }; }
   // First sighting: all four dots, no idea of the heading yet.
-  find(list, qg, view) { const ray = (s) => { const d = rot(qg, [(s.x - view.w / 2) / view.f, -(s.y - view.h / 2) / view.f, -1]), m = Math.hypot(...d); return d.map((v) => v / m); };
+  find(list, qg, view, sure) { const ray = (s) => { const k = this.front ? -1 : 1, d = rot(qg, [k * (s.x - view.w / 2) / view.f, -(s.y - view.h / 2) / view.f, -k]), m = Math.hypot(...d); return d.map((v) => v / m); };
     let best = null; const n = Math.min(list.length, 7), R = list.map(ray);
     for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) for (let c = b + 1; c < n; c++) for (let d = c + 1; d < n; d++) {
       const id = [a, b, c, d], as = id.map((i) => list[i].a); if (Math.max(...as) > 5 * Math.min(...as)) continue;
       const mid = id.reduce((s, i) => add(s, R[i], 0.25), [0, 0, 0]), head = Math.atan2(mid[0], -mid[2]), side = (i) => { const z = rot(axis(0, 1, 0, head), R[i]); return Math.atan2(z[0], -z[2]); };
       id.sort((i, j) => R[j][1] - R[i][1]); const t = id.slice(0, 2).sort((i, j) => side(i) - side(j)), l = id.slice(2).sort((i, j) => side(i) - side(j));
       const pairs = [[0, list[t[0]]], [1, list[t[1]]], [2, list[l[1]]], [3, list[l[0]]]], tall = (Math.hypot(...add(R[t[0]], R[l[0]], -1)) + Math.hypot(...add(R[t[1]], R[l[1]], -1))) / 2, far = this.h / Math.max(tall, 0.01); if (far > 6) continue;
-      for (const th of [-0.5, -0.2, 0.2, 0.5]) { const b0 = head + th, m = rot(axis(0, 1, 0, b0), mid), f = this.fit(pairs, qg, view, m.map((v) => -v * far), b0, head, 0.5, 0.6); if (f && f.c[2] > 0.15 && (!best || f.cost < best.cost)) best = { ...f, pairs, size: Math.max(view.f * this.w / Math.max(f.c[2], 0.2), 1) }; } }
+      for (const th of sure ? [0] : [-0.5, -0.2, 0.2, 0.5]) { const b0 = sure ? this.b : head + th, m = rot(axis(0, 1, 0, b0), mid), f = this.fit(pairs, qg, view, m.map((v) => -v * far), b0, sure ? this.b : head, sure ? 0.02 : 0.5, 0.6); if (f && f.c[2] > 0.15 && (!best || f.cost < best.cost)) best = { ...f, pairs, size: Math.max(view.f * this.w / Math.max(f.c[2], 0.2), 1) }; } }
     return best && best.rms < Math.max(1.6, best.size * 0.012) ? best : null; }
   // Delay between picture and sensors: two shadow copies believe in a slightly shorter and longer delay.
   // Whichever is surprised less by the next picture is nearer the truth. (Comparing turns alone is fooled when the hand moves and turns together.)
@@ -131,13 +137,13 @@ class Tracker {
     if (surprise.includes(null)) return; this.probes.forEach((o, i) => { o.e = o.e * 0.994 + surprise[i]; }); const [a, b, c] = this.probes.map((o) => o.e), swing = Math.max(a, c) - Math.min(a, b, c); this.heard = (this.heard || 0) + 1;
     if (this.heard < 30 || swing < 2e-5 || swing < 0.08 * b) return; const curve = a - 2 * b + c, want = curve > 0.05 * swing ? Math.max(-step, Math.min(step, step * 0.5 * (a - c) / curve)) : a < c ? -step : step;
     this.lag = Math.max(5, Math.min(170, this.lag + want * Math.max(0.004, 0.6 / this.heard))); }
-  middle(fit, q) { return add(fit.c, rot(mul(axis(0, 1, 0, fit.b), q), CAM), -1); }
+  middle(fit, q) { return add(fit.c, rot(mul(axis(0, 1, 0, fit.b), q), this.front ? FRONT : CAM), -1); }
   // Correct place, speed and bias by how far the guess was off. blur: metres of doubt from turning fast.
   correct(st, z, fit, blur) { st.bias = [...st.bias]; for (let i = 0; i < 3; i++) { const P = st.P[i], r = Math.max(fit.cov[i][i], 0) + (i === 2 ? 1e-4 : 4e-6) + blur * blur, S = P[0][0] + r, K = [P[0][0] / S, P[1][0] / S, P[2][0] / S], y = z[i] - st.p[i]; st.p[i] += K[0] * y; st.v[i] += K[1] * y; st.bias[i] = Math.max(-0.6, Math.min(0.6, st.bias[i] + K[2] * y)); st.P[i] = P.map((row, a) => row.map((v, c) => v - K[a] * P[0][c])); } }
   // One camera picture. grab(x,y,w,h,scale) gives RGBA of that part of the upright picture, shrunk by scale.
   picture(tr, W, H, grab) { const view = { w: W, h: H, f: this.focal * Math.max(W, H) }, tc = tr - this.lag, s = this.at(tc); if (!s) return null;
     const rim = this.st ? 0.024 * view.f / Math.max(this.st.p[2], 0.2) + 3 : 6, whole = (p) => p.x > rim && p.y > rim && p.x < W - rim && p.y < H - rim;
-    let st = this.st, pairs = null, fit = null, list; if (st && tc - this.seenAt > 900) st = this.st = null;
+    let st = this.st, pairs = null, fit = null, list; if (st && tc - this.seenAt > 1500) st = this.st = null;
     if (st) { st = this.carry(st, tc); const q = mul(axis(0, 1, 0, this.b), s.q), c = this.lens(st.p, q), at = this.dots.map((d) => this.project(d, c, q, view)), seen = at.filter((u) => u && u[0] > -60 && u[0] < W + 60 && u[1] > -60 && u[1] < H + 60);
       if (seen.length > 1) { const span = Math.hypot(this.w, this.h) * view.f / Math.max(c[2], 0.2), age = tc - this.seenAt, pad = span * 0.22 + 25 + Math.min(age, 400) * 0.35;
         const x0 = Math.max(0, Math.floor(Math.min(...seen.map((u) => u[0])) - pad)), y0 = Math.max(0, Math.floor(Math.min(...seen.map((u) => u[1])) - pad)), x1 = Math.min(W, Math.ceil(Math.max(...seen.map((u) => u[0])) + pad)), y1 = Math.min(H, Math.ceil(Math.max(...seen.map((u) => u[1])) + pad));
@@ -146,23 +152,26 @@ class Tracker {
           let best = null; for (let i = 0; i < 4; i++) if (at[i]) for (const p of list) { const dx = p.x - at[i][0], dy = p.y - at[i][1]; if (Math.hypot(dx, dy) > pad) continue; const got = []; let e = 0; for (let j = 0; j < 4; j++) { if (!at[j]) continue; let m = null, md = span * 0.07 + 5; for (const o of list) { const g = Math.hypot(o.x - at[j][0] - dx, o.y - at[j][1] - dy); if (g < md && !got.some((z) => z[1] === o)) { md = g; m = o; } } if (m) { got.push([j, m]); e += md; } } const score = got.length * 1000 - e - 0.3 * Math.hypot(dx, dy); if (got.length > 1 && (!best || score > best.score)) best = { score, got }; }
           if (best) { pairs = best.got; fit = this.fit(pairs, s.q, view, c, this.b, this.b, this.sb, 0.4); if (fit && fit.rms > Math.max(1.4, span * 0.008)) fit = null;
             // A dot that should be in plain view but was not found means the others were taken for the wrong ones.
+            if (fit && pairs.length < 4 && Math.hypot(...add(fit.c, c, -1)) > 0.35 * this.w) fit = null;
             if (fit && pairs.length < 4) { const q = mul(axis(0, 1, 0, fit.b), s.q), far = rim + span * 0.05; if (this.dots.some((d, j) => { if (pairs.some(([i]) => i === j)) return false; const u = this.project(d, fit.c, q, view); return u && u[0] > far && u[1] > far && u[0] < W - far && u[1] < H - far; })) fit = null; } } } } }
-    let first = false; if (!fit && tc - this.seenAt > 60) { const k = Math.min(1, 640 / Math.max(W, H)), w = Math.round(W * k), h = Math.round(H * k); list = spots(grab(0, 0, W, H, w, h), w, h).filter((p) => !p.edge).map((p) => ({ x: p.x / k, y: p.y / k, a: p.a })).filter(whole); fit = this.find(list, s.q, view); if (fit) { pairs = fit.pairs; first = true; } }
+    let first = false; if (!fit && tc - this.seenAt > 60) { const k = Math.min(1, 640 / Math.max(W, H)), w = Math.round(W * k), h = Math.round(H * k); list = spots(grab(0, 0, W, H, w, h), w, h).filter((p) => !p.edge).map((p) => ({ x: p.x / k, y: p.y / k, a: p.a })).filter(whole); fit = this.find(list, s.q, view, this.known > 20 && tc - this.seenAt < 8000); if (tc - this.seenAt > 8000) this.known = 0; if (fit) { pairs = fit.pairs; first = true; } }
+    if (fit) { this.known++; }
     this.view = view; this.shown = pairs && fit ? pairs.map(([, p]) => p) : [];
     if (!fit) { this.probes = null; return null; }
     if (this.st) this.learnLag(pairs, tr, view);
     this.rms = fit.rms; const z = this.middle(fit, s.q);
     if (st && first && Math.hypot(...add(z, st.p, -1)) < 0.15) first = false;
-    const off = st ? Math.hypot(...add(z, st.p, -1)) : 0; if (st && off > 0.3 && ++this.bad < 4) return null; if (!st || first || off > 0.3) { this.st = { p: z, v: [0, 0, 0], bias: [0, 0, 0], t: tc, P: [0,1,2].map(() => [[1e-4,0,0],[0,1,0],[0,0,0.01]]) }; this.b = fit.b; this.sb = Math.max(Math.sqrt(fit.cov[3][3]), 0.02); this.bad = 0; this.seenAt = tc; return z; }
-    this.bad = 0; this.b = fit.b; this.sb = Math.sqrt(Math.max(fit.cov[3][3], 1.5e-6) + 2e-8);
-    const o = this.at(tc - 8), turn = 2 * Math.hypot(...mul(s.q, inv(o.q)).slice(0, 3)) / 8; this.correct(st, z, fit, turn * this.doubt * Math.hypot(...fit.c));
-    this.st = st; this.seenAt = tc; return z; }
+    const off = st ? Math.hypot(...add(z, st.p, -1)) : 0; if (st && off > 0.3 && ++this.bad < 4) return null; if (!st || first || off > 0.3) { this.st = { p: z, v: [0, 0, 0], bias: [0, 0, 0], t: tc, P: [0,1,2].map(() => [[1e-4,0,0],[0,1,0],[0,0,0.01]]) }; this.b = fit.b; this.sb = Math.max(Math.sqrt(fit.cov[3][3]), 0.02); this.bad = 0; this.seenAt = tc; this.spot = z; return z; }
+    this.bad = 0; this.b = fit.b; this.sb = Math.sqrt(Math.max(fit.cov[3][3], this.known < 60 ? 1.6e-5 : 1.5e-6) + 2e-8);
+    // Turning fast, a few ms of wrong timing looks like a jump sideways: trust the sensors more then.
+    let turn = 0; for (const k of [-24, -8, 8]) turn = Math.max(turn, 2 * Math.hypot(...mul(this.at(tc + k + 16).q, inv(this.at(tc + k).q)).slice(0, 3)) / 16); this.correct(st, z, fit, turn * this.doubt * Math.hypot(...fit.c));
+    this.st = st; this.seenAt = tc; this.spot = z; return z; }
   // Place now. Without a sighting the sensors carry it for a while, then it eases to a stop.
   now(t, raw = false) { if (!this.st) return null; const blind = t - this.seenAt - this.lag, u = this.imu[this.imu.length - 1]; let p, v, q = mul(axis(0, 1, 0, this.b), u.q);
-    if (raw) { p = this.st.p; v = [0, 0, 0]; q = mul(axis(0, 1, 0, this.b), this.at(this.st.t).q); } else { const s = this.carry(this.st, Math.min(t, this.seenAt + this.lag + 350)); p = s.p; v = blind > 350 ? [0, 0, 0] : s.v; }
+    if (raw) { p = this.st.p; v = [0, 0, 0]; q = mul(axis(0, 1, 0, this.b), this.at(this.st.t).q); } else { const s = this.carry(this.st, Math.min(t, this.seenAt + this.lag + this.blindFor)); p = s.p; v = blind > this.blindFor ? [0, 0, 0] : s.v; }
     return { p: add(p, rot(q, HAND)), v, q, blind }; }
 }
-return { Tracker, spots, pose, mul, axis, inv, rot, add, CAM, HAND };
+return { Tracker, spots, pose, mul, axis, inv, rot, add, CAM, FRONT, HAND };
 })();
 if (typeof module !== 'undefined') module.exports = TRACK;
 
@@ -189,23 +198,26 @@ const r4 = (v) => v.map((n) => Math.round(n * 1e4) / 1e4), store = { get: (k, d)
 async function phone() {
   $('tel').hidden = false; const T = new Tracker(), video = $('cam'), cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
   let room = null, ping = null, cal = 0, acc = null, lens = '', backs = [], use = 0, frames = [], cost = 0, sized = false, stream = null, hz = 0, lock = null, lastMotion = 0;
-  direct().then((r) => { room = r; r.presence({ role: 'telefon' }); r.on('ping', (m) => { const d = m.data; if (!Number.isFinite(d?.n)) return; ping = [d.n, now()]; if (d.w > 0.05 && d.w < 3 && d.h > 0.03 && d.h < 2 && (Math.abs(d.w - T.w) + Math.abs(d.h - T.h) > 1e-4 || !sized)) { sized = true; T.size(d.w, d.h); T.reset(); } }); }).catch(() => $('tinfo').textContent = 'Bağlantı kütüphanesi yüklenemedi');
+  direct().then((r) => { room = r; r.presence({ role: 'telefon' }); r.on('ping', (m) => { const d = m.data; if (!Number.isFinite(d?.n)) return; ping = [d.n, now()]; flipOn = d.flip !== 0; if (d.w > 0.05 && d.w < 3 && d.h > 0.03 && d.h < 2 && (Math.abs(d.w - T.w) + Math.abs(d.h - T.h) > 1e-4 || !sized)) { sized = true; T.size(d.w, d.h); T.reset(); } }); }).catch(() => $('tinfo').textContent = 'Bağlantı kütüphanesi yüklenemedi');
   const stamp = (e) => { const t = now(); return Math.abs(t - e.timeStamp) < 200 ? e.timeStamp : t; };
-  const sense = (e) => { if (e.beta == null) return; const q = pose(e.alpha || 0, e.beta, e.gamma), t = stamp(e); lastMotion = t; T.motion(t, q, acc ? acc(q) : [0, 0, 0]); send(); };
+  const sense = (e) => { if (e.beta == null) return; const q = pose(e.alpha || 0, e.beta, e.gamma), t = stamp(e); lastMotion = t; T.motion(t, q, acc ? acc(q) : [0, 0, 0]); turned(); send(); };
   // iPhones report acceleration with the opposite sign of the web standard. Gravity, reported the same way, tells which one this is.
   const push = (e) => { const a = e.acceleration, g = e.accelerationIncludingGravity; if (a?.x == null || g?.x == null) return; acc = (q) => { const up = rot(inv(q), [0, 1, 0]), s = (g.x - a.x) * up[0] + (g.y - a.y) * up[1] + (g.z - a.z) * up[2] < 0 ? -1 : 1; return [a.x * s, a.y * s, a.z * s]; }; };
   const send = () => { if (!room) return; const t = now(), g = T.now(t), r = g && T.now(t, true); const age = frames.length ? t - frames[frames.length - 1] : 9999;
-    room.emit('at', { t, ping, cal, q: r4(g ? g.q : T.imu[T.imu.length - 1].q), p: g && r4(g.p), v: g && r4(g.v), raw: r && r4(r.p), rq: r && r4(r.q), blind: g ? Math.round(g.blind) : 9999, cam: { fps: frames.length / 2, ms: Math.round(cost * 10) / 10, lag: Math.round(T.lag), lens, size: video.videoWidth + 'x' + video.videoHeight, n: T.shown?.length || 0, rms: Math.round((T.rms || 0) * 100) / 100, age: Math.round(age) } })?.catch(() => {}); };
+    room.emit('at', { t, ping, cal, q: r4(g ? g.q : T.imu[T.imu.length - 1].q), p: g && r4(g.p), v: g && r4(g.v), raw: r && r4(r.p), rq: r && r4(r.q), blind: g ? Math.round(g.blind) : 9999, cam: { front: +T.front, swaps, swapMs, fps: frames.length / 2, ms: Math.round(cost * 10) / 10, lag: Math.round(T.lag), lens, size: video.videoWidth + 'x' + video.videoHeight, n: T.shown?.length || 0, rms: Math.round((T.rms || 0) * 100) / 100, age: Math.round(age) } })?.catch(() => {}); };
   const picture = (t0, meta) => { video.requestVideoFrameCallback(picture); const t = now(), at = meta?.captureTime && Math.abs(t - meta.captureTime) < 250 ? meta.captureTime : t; frames.push(t); while (t - frames[0] > 2000) frames.shift();
-    const vw = video.videoWidth, vh = video.videoHeight, ang = screen.orientation?.angle ?? window.orientation ?? 0; if (!vw || !T.imu.length || !sized) return; const turned = vw > vh && (Math.abs(ang) === 90 || ang === 270), left = ang === 90, W = turned ? vh : vw, H = turned ? vw : vh;
-    T.picture(at, W, H, (x, y, w, h, dw, dh) => { if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; } if (!turned) cx.drawImage(video, x, y, w, h, 0, 0, dw, dh); else { const k = dw / w; left ? cx.setTransform(0, k, -k, 0, (W - x) * k, -y * k) : cx.setTransform(0, -k, k, 0, -x * k, (H - y) * k); cx.drawImage(video, 0, 0); cx.setTransform(1, 0, 0, 1, 0, 0); } return cx.getImageData(0, 0, dw, dh).data; });
+    const vw = video.videoWidth, vh = video.videoHeight, ang = screen.orientation?.angle ?? window.orientation ?? 0; if (!vw || !T.imu.length || !sized || busy) return; const lying = vw > vh && (Math.abs(ang) === 90 || ang === 270), left = ang === 90, W = lying ? vh : vw, H = lying ? vw : vh;
+    T.picture(at, W, H, (x, y, w, h, dw, dh) => { if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; } if (!lying) cx.drawImage(video, x, y, w, h, 0, 0, dw, dh); else { const k = dw / w; left ? cx.setTransform(0, k, -k, 0, (W - x) * k, -y * k) : cx.setTransform(0, -k, k, 0, -x * k, (H - y) * k); cx.drawImage(video, 0, 0); cx.setTransform(1, 0, 0, 1, 0, 0); } return cx.getImageData(0, 0, dw, dh).data; });
     cost += (now() - t - cost) * 0.05; };
-  const open = async (id) => { stream?.getTracks().forEach((k) => k.stop()); const base = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } };
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: id ? { ...base, deviceId: { exact: id } } : { ...base, facingMode: { ideal: 'environment' } } }); video.srcObject = stream; await video.play().catch(() => {});
-    lens = stream.getVideoTracks()[0].label || ''; T.focal = /ultra/i.test(lens) ? 0.3756 : /tele/i.test(lens) ? 2.1 : 0.693; T.reset(); };
+  const FRONT = 'front', open = async (id) => { stream?.getTracks().forEach((k) => k.stop()); const base = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } };
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: id === FRONT ? { ...base, facingMode: { exact: 'user' } } : id ? { ...base, deviceId: { exact: id } } : { ...base, facingMode: { ideal: 'environment' } } }); video.srcObject = stream; await video.play().catch(() => {});
+    lens = stream.getVideoTracks()[0].label || ''; const front = id === FRONT; T.use(front, front ? 0.665 : /ultra/i.test(lens) ? 0.3756 : /tele/i.test(lens) ? 2.1 : 0.693); };
+  // Backhand: the phone has turned round, its back looks at the player and its selfie camera at the PC. An iPhone page can run only one camera at a time, so it swaps; the sensors carry the paddle meanwhile.
+  let busy = false, away = 0, swaps = 0, swapMs = 0, flipOn = true, stopFlip = 0; const swapTo = async (front) => { busy = true; const t = now(); try { await open(front ? FRONT : backs[use]?.deviceId); await new Promise((ok) => { video.requestVideoFrameCallback(ok); setTimeout(ok, 1500); }); swaps++; swapMs = Math.round(now() - t); } catch (e) { $('tinfo').textContent = 'Kamera değişemedi: ' + e.name; stopFlip = now() + 5000; if (front) await open(backs[use]?.deviceId).catch(() => {}); } busy = false; };
+  const turned = () => { if (busy || now() < stopFlip || !stream) return; const c = T.facing(), want = flipOn && c !== null && (T.front ? c < 0.25 : c < -0.25); if (want === T.front) { away = 0; return; } away ||= now(); if (now() - away > 120) { away = 0; swapTo(want); } };
   const pick = async () => { // one real lens at a time: the ultra wide keeps the PC screen in view while the hand turns
     const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'), wide = all.find((d) => /ultra/i.test(d.label)), main = all.find((d) => /^(back camera|arka kamera)$/i.test(d.label.trim())); backs = [wide, main].filter(Boolean); if (backs.length) await open(backs[0].deviceId); $('swap').hidden = backs.length < 2; };
-  $('swap').onclick = async () => { use = (use + 1) % backs.length; await open(backs[use].deviceId).catch((e) => $('tinfo').textContent = 'Mercek açılamadı: ' + e.name); };
+  $('swap').onclick = async () => { use = (use + 1) % backs.length; busy = true; await open(backs[use].deviceId).catch((e) => $('tinfo').textContent = 'Mercek açılamadı: ' + e.name); T.reset(); busy = false; };
   $('big').onclick = () => { cal++; awake(); }; const awake = async () => { try { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } catch {} };
   $('go').onclick = async () => { try { const got = await Promise.all([window.DeviceOrientationEvent, window.DeviceMotionEvent].filter((E) => E?.requestPermission).map((E) => E.requestPermission()));
       if (got.some((g) => g !== 'granted')) { $('why').textContent = 'Hareket izni verilmedi. Sayfayı yenileyip "İzin Ver"i seç.'; return; }
@@ -240,8 +252,8 @@ async function pc() {
     if (Array.isArray(d.ping) && pings.has(d.ping[0])) { const t0 = pings.get(d.ping[0]); pings.delete(d.ping[0]); const trip = t - t0 - (d.t - d.ping[1]); if (trip > 0 && trip < 3000) { trips.push([trip, d.ping[1] - t0 - trip / 2]); if (trips.length > 12) trips.shift(); offset = trips.reduce((a, c) => c[0] < a[0] ? c : a)[1]; way = [...trips].sort((a, c) => a[0] - c[0])[trips.length >> 1][0] / 2; } } };
   $('fix').onclick = () => { want = true; centre(); $('fix').blur(); }; addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target === document.body) centre(); }); $('gain').onchange = () => store.set('kamera-gain', $('gain').value);
   const sees = () => { const v = log.slice(-300); return v.length ? Math.round(100 * v.filter((r) => r[0] < 60).length / v.length) : 0; };
-  $('copy').onclick = () => { const c = s?.cam || {}, blind = log.map((r) => r[0]).filter((v) => v < 9999).sort((x, y) => x - y); navigator.clipboard.writeText(JSON.stringify({ lens: c.lens, size: c.size, fps: c.fps, ms: c.ms, camLag: c.lag, rms: c.rms, link: Math.round(way), rate: times.length / 2, sees: sees(), blind95: blind[Math.floor(blind.length * 0.95)], lost: log.filter((r) => r[0] >= 9999).length / (log.length || 1), dist: s?.p?.[2], inch: inch.value, hits: results.join('') })).then(() => $('copy').textContent = 'Kopyalandı', () => $('copy').textContent = 'Kopyalanamadı'); setTimeout(() => $('copy').textContent = 'Ölçümü kopyala', 2500); };
-  setInterval(() => { if (!s) return; const c = s.cam || {}, old = now() - arrived > 1500; $('stats').textContent = 'Bağlantı ' + Math.round(way) + ' ms, kamera ' + c.lag + ' ms' + ($('lead').checked ? ' (sensörle kapatılıyor)' : '') + ', ' + Math.round(c.fps) + ' kare/sn, ekranı görme %' + sees() + (s.p ? ', uzaklık ' + Math.round(s.p[2] * 100) + ' cm' : ''); $('warn').textContent = old ? 'Telefondan veri gelmiyor' : s.blind > 700 ? 'Kamera pembe noktaları göremiyor' : ''; $('score').textContent = results.length ? 'Son ' + results.length + ' topta ' + results.reduce((a, r) => a + r, 0) : 'Topu karşıla'; }, 300);
+  $('copy').onclick = () => { const c = s?.cam || {}, blind = log.map((r) => r[0]).filter((v) => v < 9999).sort((x, y) => x - y); navigator.clipboard.writeText(JSON.stringify({ lens: c.lens, size: c.size, fps: c.fps, ms: c.ms, camLag: c.lag, rms: c.rms, front: c.front, swaps: c.swaps, swapMs: c.swapMs, link: Math.round(way), rate: times.length / 2, sees: sees(), blind95: blind[Math.floor(blind.length * 0.95)], lost: log.filter((r) => r[0] >= 9999).length / (log.length || 1), dist: s?.p?.[2], inch: inch.value, hits: results.join('') })).then(() => $('copy').textContent = 'Kopyalandı', () => $('copy').textContent = 'Kopyalanamadı'); setTimeout(() => $('copy').textContent = 'Ölçümü kopyala', 2500); };
+  setInterval(() => { if (!s) return; const c = s.cam || {}, old = now() - arrived > 1500; $('stats').textContent = 'Bağlantı ' + Math.round(way) + ' ms, kamera ' + c.lag + ' ms' + ($('lead').checked ? ' (sensörle kapatılıyor)' : '') + ', ' + Math.round(c.fps) + ' kare/sn' + (c.swaps ? ', kamera değişimi ' + c.swapMs + ' ms' : '') + ', ekranı görme %' + sees() + (s.p ? ', uzaklık ' + Math.round(s.p[2] * 100) + ' cm' : ''); $('warn').textContent = old ? 'Telefondan veri gelmiyor' : s.blind > 1000 ? 'Kamera pembe noktaları göremiyor' : ''; $('score').textContent = results.length ? 'Son ' + results.length + ' topta ' + results.reduce((a, r) => a + r, 0) : 'Topu karşıla'; }, 300);
   // ---- drawing ----
   const q = new G.Quaternion(), pos = new G.Vector3(...home), aim = new G.Vector3(), up = new G.Vector3(); let before = now();
   const frame = () => { requestAnimationFrame(frame); const t = now(), dt = Math.min((t - before) / 1000, 0.05); before = t;
@@ -255,7 +267,7 @@ async function pc() {
     R.render(S, cam); }; frame();
   window.trial = { get s() { return s; }, get x() { return paddle.position.x; }, get mid() { return mid; }, geo, get way() { return way; }, results: () => results };
   const room = await direct(); room.on('at', hear); room.onPeers(() => { if (s && !room.peers().length) { s = null; $('pair').hidden = false; $('top').hidden = $('bar').hidden = true; $('pcmsg').textContent = 'Telefon ayrıldı. Sayfayı telefonda yenile.'; } });
-  setInterval(() => { n++; pings.set(n, now()); if (pings.size > 20) pings.delete(pings.keys().next().value); room.emit('ping', { n, w: geo.w, h: geo.h })?.catch(() => {}); }, 400); room.presence({ role: 'pc' }).catch(() => {});
+  setInterval(() => { n++; pings.set(n, now()); if (pings.size > 20) pings.delete(pings.keys().next().value); room.emit('ping', { n, w: geo.w, h: geo.h, flip: +$('flip').checked })?.catch(() => {}); }, 400); room.presence({ role: 'pc' }).catch(() => {});
 }
 if (location.hash.startsWith('#t-')) phone(); else pc();
 }
