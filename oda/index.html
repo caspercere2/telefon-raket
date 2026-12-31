@@ -24,6 +24,9 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 #tel.ok #tstate{color:#0a6b3a}#tel.lost #tstate{color:#a3260e}.small{font-size:15px;color:#3d6076}
 
 #view{width:150px;height:200px;border-radius:12px;margin:0 auto 12px;display:block;background:#12344a}
+#copy{position:fixed;right:18px;top:18px;z-index:5;font-size:20px;min-height:60px;padding:10px 26px;background:#b4400a;box-shadow:0 4px 14px #0004}
+#top{max-width:calc(100% - 560px)}@media(max-width:1000px){#copy{top:auto;bottom:100px}#top{max-width:94%}}
+#sheet{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(560px,92%);z-index:6;box-shadow:0 8px 40px #0005}#stext{width:100%;font:14px/1.4 monospace;margin-bottom:12px;user-select:text;-webkit-user-select:text}
 #tel.play{background:#0c1d28;color:#cfe4f0}#tel.play .small{color:#9dbccd}
 </style></head><body>
 <main id="pc" hidden>
@@ -34,9 +37,12 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
   <div id="top" class="card" hidden><div><b id="score">Topu karşıla</b></div><div id="stats"></div><div id="warn"></div></div>
   <div id="bar" class="card" hidden>
     <label><input type="checkbox" id="lead" checked>Sensörle tahmin</label>
+    <button id="fix" type="button">Ortala (boşluk)</button>
+    <label>Kolun yetişmesi <select id="gain"><option value="1">1 kat</option><option value="1.25" selected>1,25 kat</option><option value="1.6">1,6 kat</option><option value="2">2 kat</option></select></label>
     <button id="drift" type="button">Kayma ölç</button><span id="dsay"></span>
-    <button id="copy" type="button">Ölçümü kopyala</button>
   </div>
+  <button id="copy" type="button" hidden>Ölçümü kopyala</button>
+  <section id="sheet" class="card" hidden><h1 id="ssay"></h1><p>Bunu Claude'a yapıştır. Kopyalanmadıysa aşağıdaki yazıyı seçip Ctrl+C yap.</p><textarea id="stext" readonly rows="5" aria-label="Ölçüm"></textarea><button id="sclose" type="button">Kapat</button></section>
 </main>
 <main id="tel" hidden>
   <div id="ask"><h1>Telefon odaya baksın</h1><p>Arka kamera odadaki ayrıntılardan telefonun yerini bulur. Görüntü telefondan çıkmaz.</p><button id="go" type="button">Başla</button><p class="small" id="why"></p>
@@ -55,20 +61,26 @@ const inv = (q) => [-q[0], -q[1], -q[2], q[3]], rot = (q, v) => mul(mul(q, [v[0]
 const D = Math.PI / 180, UP = axis(1, 0, 0, -Math.PI / 2);
 const pose = (a, b, g) => mul(UP, mul(mul(axis(0, 0, 1, a*D), axis(1, 0, 0, b*D)), axis(0, 1, 0, g*D)));
 const add = (a, b, k = 1) => [a[0]+b[0]*k, a[1]+b[1]*k, a[2]+b[2]*k], len = (a) => Math.hypot(...a);
-const W = 1.5, LAGS = Array.from({ length: 17 }, (_, i) => i * 18), NOISE = 0.1, HAND = [-0.021, -0.13, 0.005]; // hand from the back lens, metres
+const W = 1.5, CARRY = 1500, LAGS = Array.from({ length: 17 }, (_, i) => i * 18), NOISE = 0.1, HAND = [-0.021, -0.13, 0.005]; // hand from the back lens, metres
 class Fuse {
   constructor() { this.imu = []; this.y = [0, 0, 0]; this.vy = [0, 0, 0]; this.reset(); }
-  reset() { this.last = null; this.st = null; this.yaw = null; this.unit = 1; this.sure = 0; this.steady = 0; this.lag = 60; this.sum = LAGS.map(() => new Array(10).fill(0)); this.hp = null; this.shift = [0, 0, 0]; this.shiftAt = 0; }
+  reset() { this.ahead = null; this.turned = false; this.turnedAt = 0; this.backAt = 0; this.last = null; this.st = null; this.yaw = null; this.unit = 1; this.sure = 0; this.steady = 0; this.lag = 60; this.sum = LAGS.map(() => new Array(10).fill(0)); this.hp = null; this.shift = [0, 0, 0]; this.shiftAt = 0; }
   // a: acceleration without gravity, device axes, m/s2
   motion(t, q, a) { const u = this.imu[this.imu.length - 1], dt = u ? (t - u.t) / 1000 : 0; if (u && dt <= 0) return; const w = rot(q, a);
     if (dt && dt < 0.2) for (let i = 0; i < 3; i++) { const c = W * dt / 2, a0 = this.wa ? this.wa[i] : w[i], f = (a0 + w[i]) / 2, v0 = this.vy[i], y0 = this.y[i]; this.vy[i] = (v0 * (1 - 2 * c - c * c) + f * dt - W * W * y0 * dt) / (1 + 2 * c + c * c); this.y[i] = y0 + (v0 + this.vy[i]) / 2 * dt + (a0 - w[i]) * dt * dt / 12; } this.wa = w;
-    this.imu.push({ t, q, w, y: [...this.y] }); while (this.imu.length > 120) this.imu.shift(); }
+    this.imu.push({ t, q, w, y: [...this.y] }); while (this.imu.length > 200) this.imu.shift(); if (this.last) this.round(t, q); }
   at(t) { const h = this.imu; if (!h.length) return null; let i = h.length - 1; while (i > 0 && h[i - 1].t > t) i--; if (i === 0) return h[0]; const a = h[i - 1], b = h[i], k = Math.max(0, Math.min(1.5, (t - a.t) / (b.t - a.t)));
     const s = a.q.reduce((v, n, j) => v + n * b.q[j], 0) < 0 ? -1 : 1, q = a.q.map((n, j) => n + (s * b.q[j] - n) * k), m = Math.hypot(...q); return { t, q: q.map((n) => n / m), w: a.w.map((n, j) => n + (b.w[j] - n) * Math.min(k, 1)), y: a.y.map((n, j) => n + (b.y[j] - n) * k) }; }
+  // The way the back camera looks when the phone faces the PC side (sensor's axes, level). Set again at each end the player presses.
+  look(q) { const d = rot(q, [0, 0, -1]), n = Math.hypot(d[0], d[2]); return n > 0.3 ? [d[0] / n, 0, d[2] / n] : null; }
+  face() { this.ahead = this.imu.length ? this.look(this.imu[this.imu.length - 1].q) || this.ahead : null; }
+  // Backhand: the phone is turned round, the camera sees the player and not the room, and the engine's place may stand still or run off without saying so.
+  // The sensors alone carry the paddle then, for up to CARRY ms; after that the engine is heard again, but softly.
+  round(t, q) { if (!this.ahead) this.ahead = this.look(q); const d = this.look(q); if (!d || !this.ahead) return this.turned; const c = d[0] * this.ahead[0] + d[2] * this.ahead[2], was = this.turned; this.turned = c < (was ? 0.35 : 0.15); if (c > 0.7) this.ahead = ((m) => m.map((v) => v / len(m)))(add(this.ahead, d, 0.003)); if (this.turned && !was) this.turnedAt = t; if (!this.turned && was) this.backAt = t; return this.turned; }
   // One place from the engine: heard at t, p place, q turn of the camera.
-  picture(t, p, q) { if (!this.imu.length) return; const before = this.last && this.lens(t);
-    const s = this.at(t - this.lag), d = mul(q, inv(s.q)), yaw = 2 * Math.atan2(d[1], d[3]); if (this.yaw === null) this.yaw = yaw; else { const e = Math.atan2(Math.sin(yaw - this.yaw), Math.cos(yaw - this.yaw)); this.yaw += e * 0.05; }
-    this.learn(t, p); this.last = { t, p, q }; this.correct(t - this.lag, rot(axis(0, 1, 0, -this.yaw), p).map((v) => v / this.unit)); const after = this.lens(t); if (before) { const jump = add(before, after, -1), old = this.fade(t); this.shift = len(jump) < 0.3 * this.unit ? add(old, jump) : [0, 0, 0]; if (len(this.shift) > 0.3 * this.unit) this.shift = [0, 0, 0]; this.shiftAt = t; } }
+  picture(t, p, q) { if (!this.imu.length) return; const s = this.at(t - this.lag), away = this.turned; if (this.known && (away ? t - this.turnedAt < CARRY : t - this.backAt < this.lag + 60)) { this.hp = null; return; }
+    const before = this.last && this.lens(t), d = mul(q, inv(s.q)), yaw = 2 * Math.atan2(d[1], d[3]); if (this.yaw === null) this.yaw = yaw; else if (!away) { const e = Math.atan2(Math.sin(yaw - this.yaw), Math.cos(yaw - this.yaw)); this.yaw += e * 0.05; }
+    if (!away) this.learn(t, p); this.last = { t, p, q }; this.correct(t - this.lag, rot(axis(0, 1, 0, -this.yaw), p).map((v) => v / this.unit), away ? 4e-3 : 1.6e-5); const after = this.lens(t); if (before) { const jump = add(before, after, -1), old = this.fade(t); this.shift = len(jump) < 0.3 * this.unit ? add(old, jump) : [0, 0, 0]; if (len(this.shift) > 0.3 * this.unit) this.shift = [0, 0, 0]; this.shiftAt = t; } }
   fade(t) { const k = Math.exp(-(t - this.shiftAt) / 45); return this.shift.map((v) => v * k); }
   learn(t, p) { const o = this.hp, dt = o ? (t - o.t) / 1000 : 0; if (!o || dt > 0.5 || dt <= 0) { this.hp = { t, p, a: [0, 0, 0], b: [0, 0, 0], n: 0 }; return; }
     const c2 = W * dt / 2, step = (v, n, m) => ((1 - c2) * v + n - m) / (1 + c2), a = o.a.map((v, i) => step(v, p[i], o.p[i])), b = o.b.map((v, i) => step(v, a[i], o.a[i])); this.hp = { t, p, a, b, n: o.n + dt }; if (this.hp.n < 1.5) return;
@@ -81,10 +93,10 @@ class Fuse {
   // Place, speed and the sensor's constant error (metres, sensor's axes), moved on through what the sensor felt; P is the doubt, the same for all three axes.
   carry(st, to) { const pts = [this.at(st.t), ...this.imu.filter((u) => u.t > st.t && u.t < to), this.at(to)], p = [...st.p], v = [...st.v]; let t0 = st.t, w0 = pts[0].w; for (const u of pts.slice(1)) { const t1 = u.t, dt = (t1 - t0) / 1000; if (dt > 0) for (let i = 0; i < 3; i++) { const a = w0[i] - st.e[i], b = u.w[i] - st.e[i]; p[i] += v[i] * dt + (2 * a + b) * dt * dt / 6; v[i] += (a + b) / 2 * dt; } t0 = t1; w0 = u.w; }
     const T = Math.max(to - st.t, 0) / 1000, F = [[1, T, -T*T/2], [0, 1, -T], [0, 0, 1]], X = (A, B) => A.map((r) => B[0].map((_, j) => r.reduce((s, n, k) => s + n * B[k][j], 0))), tr = (A) => A[0].map((_, j) => A.map((r) => r[j])), P = X(X(F, st.P), tr(F)), n = NOISE; P[0][0] += n*T**3/3; P[0][1] += n*T*T/2; P[1][0] += n*T*T/2; P[1][1] += n*T; P[2][2] += 0.02*T; return { t: Math.max(to, st.t), p, v, e: st.e, P }; }
-  correct(t, z) { let s = this.st; if (!this.known) return; if (s && t <= s.t) return; if (s) s = this.carry(s, t); if (!s || t - this.st.t > 900 || len(add(z, s.p, -1)) > 0.5) { this.st = { t, p: z, v: [0, 0, 0], e: [0, 0, 0], P: [[1e-4, 0, 0], [0, 1, 0], [0, 0, 0.1]] }; return; }
-    const P = s.P, S = P[0][0] + 1.6e-5, K = P.map((r) => r[0] / S), y = add(z, s.p, -1); this.st = { t, p: add(s.p, y, K[0]), v: add(s.v, y, K[1]), e: add(s.e, y, K[2]).map((n) => Math.max(-1, Math.min(1, n))), P: P.map((r, a) => r.map((n, c) => n - K[a] * P[0][c])) }; }
+  correct(t, z, doubt) { let s = this.st; if (!this.known) return; if (s && t <= s.t) return; if (s) s = this.carry(s, t); if (!s || t - this.st.t > CARRY + 500 || len(add(z, s.p, -1)) > 0.5) { this.st = { t, p: z, v: [0, 0, 0], e: [0, 0, 0], P: [[1e-4, 0, 0], [0, 1, 0], [0, 0, 0.1]] }; return; }
+    const P = s.P, S = P[0][0] + doubt, K = P.map((r) => r[0] / S), y = add(z, s.p, -1); this.st = { t, p: add(s.p, y, K[0]), v: add(s.v, y, K[1]), e: add(s.e, y, K[2]).map((n) => Math.max(-1, Math.min(1, n))), P: P.map((r, a) => r.map((n, c) => n - K[a] * P[0][c])) }; }
   // Place of the lens at t, engine units
-  lens(t) { const l = this.last; if (!this.st) return l.p; return rot(axis(0, 1, 0, this.yaw), this.carry(this.st, Math.min(t, l.t + 700)).p).map((v) => v * this.unit); }
+  lens(t) { const l = this.last; if (!this.st) return l.p; return rot(axis(0, 1, 0, this.yaw), this.carry(this.st, Math.min(t, l.t + (this.turned || this.backAt && t - this.backAt < 500 ? CARRY + 400 : 700))).p).map((v) => v * this.unit); }
   // sensor and engine disagree: then the engine alone is the safer guess
   get trusted() { return !!this.known && this.sure > 0.7; }
   now(t) { if (!this.last || !this.imu.length) return null; const q = mul(axis(0, 1, 0, this.yaw), this.at(t).q), hand = this.known ? rot(q, HAND).map((v) => v * this.unit) : [0, 0, 0];
@@ -122,12 +134,12 @@ async function phone() {
   let turn = null; const sense = (e) => { if (e.beta != null) turn = pose(e.alpha || 0, e.beta, e.gamma); };
   // iPhones report acceleration with the opposite sign of the web standard. Gravity, reported the same way, tells which one this is.
   const push = (e) => { const a = e.acceleration, g = e.accelerationIncludingGravity; if (a?.x == null || g?.x == null || !turn) return; const up = rot(inv(turn), [0, 1, 0]), s = (g.x - a.x) * up[0] + (g.y - a.y) * up[1] + (g.z - a.z) * up[2] < 0 ? -1 : 1; lastMotion = stamp(e); F.motion(lastMotion, turn, [a.x * s, a.y * s, a.z * s]); send(); };
-  const send = () => { if (!room) return; const t = now(), g = F.now(t); room.emit('at', { t, ping, q: r4(g ? g.q : turn), p: g && r4(g.p), raw: g && r4(g.raw), ends: step > 1 ? ends.map(r4) : null, set, cam: { fps: frames.length / 2, lag: Math.round(F.lag), unit: +F.unit.toFixed(3), sure: +F.sure.toFixed(2), trusted: F.trusted, ok: status === 'NORMAL', losses, old: g ? Math.round(g.old) : 9999 } })?.catch(() => {}); };
+  const send = () => { if (!room) return; const t = now(), g = F.now(t); room.emit('at', { t, ping, q: r4(g ? g.q : turn), p: g && r4(g.p), raw: g && r4(g.raw), ends: step > 1 ? ends.map(r4) : null, set, cam: { fps: frames.length / 2, lag: Math.round(F.lag), unit: +F.unit.toFixed(3), sure: +F.sure.toFixed(2), trusted: F.trusted, turned: F.turned, ok: status === 'NORMAL', losses, old: g ? Math.round(g.old) : 9999 } })?.catch(() => {}); };
   const watcher = { name: 'yer', onUpdate: ({ processCpuResult: r }) => { const w = r?.reality; if (!w) return; const t = now(); frames.push(t); while (t - frames[0] > 2000) frames.shift(); if (status === 'NORMAL' && w.trackingStatus !== 'NORMAL') losses++; status = w.trackingStatus; if (status !== 'NORMAL' || !w.position) return; const p = w.position, q = w.rotation; F.picture(t, [p.x, p.y, p.z], [q.x, q.y, q.z, q.w]); },
     onCameraStatusChange: ({ status: s }) => { if (s === 'failed') $('tinfo').textContent = 'Kamera açılamadı, izni kontrol et.'; }, onException: (e) => { $('tinfo').textContent = 'Motor hatası: ' + (e?.message || e); } };
   const awake = async () => { try { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } catch {} }; document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && awake());
   const again = () => { step = 0; ends = [null, null]; };
-  $('big').onclick = () => { awake(); if (step > 1) return; const g = F.now(now()); if (!g || status !== 'NORMAL') return; if (step === 1 && F.trusted && Math.hypot(g.p[0] - ends[0][0], g.p[2] - ends[0][2]) < 0.2 * F.unit) { $('tinfo').textContent = 'İki yer çok yakın. Daha sağa götürüp tekrar bas.'; return; } ends[step++] = g.p; if (step === 2) set++; };
+  $('big').onclick = () => { awake(); if (step > 1) return; const g = F.now(now()); if (!g || status !== 'NORMAL') return; if (F.turned) { $('tinfo').textContent = 'Telefonun ekranı sana baksın, sonra bas.'; return; } if (step === 1 && F.trusted && Math.hypot(g.p[0] - ends[0][0], g.p[2] - ends[0][2]) < 0.2 * F.unit) { $('tinfo').textContent = 'İki yer çok yakın. Daha sağa götürüp tekrar bas.'; return; } ends[step++] = g.p; if (step === 2) set++; };
   $('big').onpointerdown = () => { if (step > 1) held = now(); }; for (const e of ['pointerup', 'pointercancel', 'pointerleave']) $('big').addEventListener(e, () => { held = 0; });
   $('go').onclick = async () => { try { const got = await Promise.all([window.DeviceOrientationEvent, window.DeviceMotionEvent].filter((E) => E?.requestPermission).map((E) => E.requestPermission()));
       if (got.some((g) => g !== 'granted')) { $('why').textContent = 'Hareket izni verilmedi. Sayfayı yenileyip "İzin Ver"i seç.'; return; }
@@ -135,7 +147,7 @@ async function phone() {
       $('why').textContent = ''; $('ask').hidden = true; $('on').hidden = false; awake(); X.XrController.configure({ disableWorldTracking: false, scale: 'responsive' }); X.addCameraPipelineModules([X.GlTextureRenderer.pipelineModule(), X.XrController.pipelineModule(), watcher]); X.run({ canvas: $('view') });
       setTimeout(() => { if (!lastMotion) $('tinfo').textContent = 'Hareket sensöründen veri gelmiyor.'; }, 2500);
     } catch (e) { $('go').disabled = false; $('why').textContent = 'Başlatılamadı (' + (e?.name || '') + ' ' + (e?.message || e) + ')'; } };
-  setInterval(() => { if ($('on').hidden) return; if (held && now() - held > 1000) { held = 0; again(); } const ok = status === 'NORMAL'; if (ok) since ||= now(); settled ||= F.known && F.steady > 2.5 || !!since && now() - since > 15000; const ready = ok && settled, b = $('big'); $('tel').className = (ok ? 'ok' : 'lost') + (step > 1 ? ' play' : '');
+  setInterval(() => { if ($('on').hidden) return; if (held && now() - held > 1000) { held = 0; again(); } const ok = status === 'NORMAL'; if (ok) since ||= now(); if (!settled && (F.known && F.steady > 2.5 || !!since && now() - since > 15000)) { settled = true; F.face(); } const ready = ok && settled, b = $('big'); $('tel').className = (ok ? 'ok' : 'lost') + (step > 1 ? ' play' : '');
     b.disabled = step < 2 && !ready; b.textContent = step > 1 ? 'Yeniden ayarla (1 saniye basılı tut)' : !ready ? 'Bekle' : step ? 'Burası en sağ' : 'Burası en sol';
     $('tstate').textContent = !room?.peers().length ? 'Bilgisayar bekleniyor' : !ok ? 'Oda aranıyor, yavaşça gezdir' : !settled ? 'Sağa sola sallamaya devam et' : step > 1 ? 'Oyna' : step ? 'En sağa götür, bas' : 'En sola götür, bas'; if (frames.length) $('tinfo').textContent = 'Saniyede ' + Math.round(frames.length / 2) + ' kare, takip ' + losses + ' kez koptu' + (settled && !F.trusted ? ', sensörle uyuşmadı' : ''); }, 200);
   window.trial = { F, get status() { return status; }, get ready() { return settled; } };
@@ -155,23 +167,27 @@ async function pc() {
   const ball = new G.Mesh(new G.SphereGeometry(0.024, 24, 16), M('#ff9c2b')); ball.castShadow = true; S.add(ball); let b = null, results = []; const serve = () => { b = { t: -0.5, x: (Math.random() * 2 - 1) * 0.5, back: false }; }; serve();
   let ac = null; addEventListener('pointerdown', () => { ac ||= new AudioContext(); }); const tick = (f) => { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.frequency.value = f; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.07); o.connect(g).connect(ac.destination); o.start(); o.stop(t + 0.08); };
 
-  let s = null, arrived = 0, pings = new Map(), n = 0, trips = [], offset = 0, way = 0, log = [], mark = null, drifts = [], ds = 0;
+  let s = null, arrived = 0, pings = new Map(), n = 0, trips = [], offset = 0, way = 0, log = [], mark = null, drifts = [], ds = 0, sides = [], last = {}, shift = 0, reach = [0, 0];
   const good = (v, k) => Array.isArray(v) && v.length === k && v.every(Number.isFinite);
   const side = (p) => { const [L, Q] = s.ends, dx = Q[0] - L[0], dz = Q[2] - L[2]; return ((p[0] - L[0]) * dx + (p[2] - L[2]) * dz) / (dx * dx + dz * dz); }; // 0 at the left end, 1 at the right
-  const hear = (m) => { const d = m.data; if (!good(d?.q, 4) || !Number.isFinite(d.t) || !d.cam || (d.p && !(good(d.p, 3) && good(d.raw, 3))) || (d.ends && !(d.ends.length === 2 && d.ends.every((e) => good(e, 3))))) return; const t = now(); if (!s) { $('pair').hidden = true; $('top').hidden = $('bar').hidden = false; } if (d.set !== ds) { ds = d.set; results = []; log = []; mark = null; } s = d; arrived = t; log.push([d.cam.old, d.cam.ok]); if (log.length > 3600) log.shift();
+  const hear = (m) => { const d = m.data; if (!good(d?.q, 4) || !Number.isFinite(d.t) || !d.cam || (d.p && !(good(d.p, 3) && good(d.raw, 3))) || (d.ends && !(d.ends.length === 2 && d.ends.every((e) => good(e, 3))))) return; const t = now(); if (!s) { $('pair').hidden = true; $('top').hidden = $('bar').hidden = $('copy').hidden = false; } if (d.set !== ds) { ds = d.set; results = []; log = []; sides = []; shift = 0; reach = [0, 0]; mark = null; } s = d; last = d.cam; arrived = t; log.push([d.cam.old, d.cam.ok, d.cam.turned]); if (log.length > 3600) log.shift();
     if (Array.isArray(d.ping) && pings.has(d.ping[0])) { const t0 = pings.get(d.ping[0]); pings.delete(d.ping[0]); const trip = t - t0 - (d.t - d.ping[1]); if (trip > 0 && trip < 3000) { trips.push([trip, d.ping[1] - t0 - trip / 2]); if (trips.length > 12) trips.shift(); offset = trips.reduce((a, c) => c[0] < a[0] ? c : a)[1]; way = [...trips].sort((a, c) => a[0] - c[0])[trips.length >> 1][0] / 2; } } };
-  const okShare = () => log.length ? Math.round(100 * log.filter((r) => r[1] && r[0] < 150).length / log.length) : 0;
+  // The two pressed ends are the table's edges; "gain" makes the paddle go further than the hand, so a right hand crossing the body still reaches the left.
+  const spot = () => side($('lead').checked ? s.p : s.raw) - 0.5, place = () => (spot() - shift) * 1.5 * +$('gain').value;
+  const centre = () => { if (s?.ends && s.p) shift = spot(); }; $('fix').onclick = () => { $('fix').blur(); centre(); }; addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target === document.body) { e.preventDefault(); centre(); } });
+  const okShare = () => log.length ? Math.round(100 * log.filter((r) => r[1] && (r[0] < 150 || r[2])).length / log.length) : 0;
   $('drift').onclick = () => { $('drift').blur(); if (!s?.p) return; if (!mark) { mark = s.p; $('drift').textContent = 'Aynı yere koydum'; $('dsay').textContent = 'Biraz oyna, telefonu tam aynı yere koy, tekrar bas.'; return; } const cm = Math.hypot(...s.p.map((v, i) => v - mark[i])) / s.cam.unit * 100; drifts.push(+cm.toFixed(1)); mark = null; $('drift').textContent = 'Kayma ölç'; $('dsay').textContent = 'Kayma ' + cm.toFixed(1).replace('.', ',') + ' cm'; };
-  $('copy').onclick = () => { navigator.clipboard.writeText(JSON.stringify({ ...s?.cam, link: Math.round(way), okShare: okShare(), drifts, hits: results.join('') })).then(() => $('copy').textContent = 'Kopyalandı', () => $('copy').textContent = 'Kopyalanamadı'); setTimeout(() => $('copy').textContent = 'Ölçümü kopyala', 2500); };
+  $('copy').onclick = async () => { $('copy').blur(); const side = (f) => { const v = sides.filter(f); return v.filter((r) => r[1]).length + '/' + v.length; }, text = JSON.stringify({ sol: side((r) => r[0] < -0.17), orta: side((r) => Math.abs(r[0]) <= 0.17), sag: side((r) => r[0] > 0.17), backhand: side((r) => r[2]), reach: reach.map((v) => +v.toFixed(2)), gain: +$('gain').value, shift: +shift.toFixed(2), ...last, link: Math.round(way), okShare: okShare(), turnedShare: Math.round(100 * log.filter((r) => r[2]).length / (log.length || 1)), drifts, balls: sides.slice(-20).map((r) => [+r[0].toFixed(2), +r[3].toFixed(2), +r[2]]) });
+    $('stext').value = text; $('sheet').hidden = false; $('stext').select(); try { await navigator.clipboard.writeText(text); $('ssay').textContent = 'Kopyalandı'; } catch { $('ssay').textContent = document.execCommand('copy') ? 'Kopyalandı' : 'Ölçüm hazır'; } }; $('sclose').onclick = () => { $('sheet').hidden = true; };
   setInterval(() => { if (!s) return; const c = s.cam; $('stats').textContent = 'Bağlantı ' + Math.round(way) + ' ms, kamera ' + c.lag + ' ms' + (c.trusted && $('lead').checked ? ' (sensörle kapatılıyor)' : '') + ', ' + Math.round(c.fps) + ' kare/sn, takip %' + okShare() + ', ' + c.losses + ' kopma'; $('warn').textContent = now() - arrived > 1500 ? 'Telefondan veri gelmiyor' : !c.ok ? 'Telefon odada yerini arıyor' : !s.ends ? 'Telefondaki adımları tamamla' : ''; $('score').textContent = results.length ? 'Son ' + results.length + ' topta ' + results.reduce((a, r) => a + r, 0) : 'Topu karşıla'; }, 300);
   const q = new G.Quaternion(), pos = new G.Vector3(...home), aim = new G.Vector3(), up = new G.Vector3(); let before = now(), old = null;
   const frame = () => { requestAnimationFrame(frame); const t = now(), dt = Math.min((t - before) / 1000, 0.05); before = t;
     if (s) { const e = s.ends, yaw = e ? Math.atan2(-(e[1][2] - e[0][2]), e[1][0] - e[0][0]) : 0; q.set(...mul(axis(0, 1, 0, -yaw), s.q)).normalize(); paddle.quaternion.slerp(q, 1 - Math.exp(-dt / 0.01));
-      if (e && s.p) aim.set(Math.max(-1.1, Math.min(1.1, (side($('lead').checked ? s.p : s.raw) - 0.5) * 1.5)), home[1], home[2]); pos.lerp(aim, 1 - Math.exp(-dt / 0.012)); paddle.position.copy(pos); }
+      if (e && s.p) aim.set(Math.max(-1.1, Math.min(1.1, place())), home[1], home[2]), reach = [Math.min(reach[0], aim.x), Math.max(reach[1], aim.x)]; pos.lerp(aim, 1 - Math.exp(-dt / 0.012)); paddle.position.copy(pos); }
     else paddle.position.set(0.35 * Math.sin(t / 900), home[1], home[2]);
     // A ball comes to a random place left or right; only the sideways place counts.
     b.t += dt; const T1 = 1.15, k = b.t / T1; if (!b.back) { const z = -2.6 + (home[2] + 2.6) * k; ball.visible = k > 0; ball.position.set(b.x * k, k < 0.72 ? 0.024 + 0.3 * (1 - (k / 0.72) ** 2) : 0.024 + 0.24 * Math.sin((k - 0.72) / 0.28 * 1.7), z);
-      if (k >= 1) { up.set(0, 0.175, 0).applyQuaternion(paddle.quaternion); const hit = Math.abs(paddle.position.x + up.x - b.x) < 0.115; if (s?.ends) { results.push(+hit); if (results.length > 20) results.shift(); } if (hit) tick(620); b = { ...b, t: 0, back: hit ? 1 : 2, y: ball.position.y }; } }
+      if (k >= 1) { up.set(0, 0.175, 0).applyQuaternion(paddle.quaternion); const hit = Math.abs(paddle.position.x + up.x - b.x) < 0.115; if (s?.ends) { sides.push([b.x, hit, !!s.cam.turned, paddle.position.x + up.x]); results.push(+hit); if (results.length > 20) results.shift(); } if (hit) tick(620); b = { ...b, t: 0, back: hit ? 1 : 2, y: ball.position.y }; } }
     else if (b.back === 1) { const k = b.t / 0.9; ball.position.set(b.x * (1 - k), b.y + 0.9 * k * (1 - k) * 0.6 - b.y * k * 0.7, home[2] - 2.7 * k); if (k > 1) serve(); } else { ball.position.z += 2.2 * dt; ball.position.y -= 0.6 * dt; if (b.t > 0.6) serve(); }
     R.render(S, cam); }; frame();
   window.trial = { get s() { return s; }, get x() { return paddle.position.x; }, side: (p) => side(p) };
